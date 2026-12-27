@@ -3,7 +3,7 @@
 const $ = id => document.getElementById(id);
 const LIVE_URL = 'https://dipkilla.github.io/globe-tap-trainer/';
 const KM = 6371;
-const VERSION = '7';                  // bump with every release; also in the script tags of index.html, so phones never mix old and new files
+const VERSION = '8';                  // bump with every release; also in the script tags of index.html, so phones never mix old and new files
 const LAND = ['#ecdcae', '#e3c99a', '#f1d3b8', '#d9d3c1', '#cdbf9f'];
 const COL = {good: '#22b565', warn: '#f59e0b', bad: '#ef4d4d', accent: '#ff8a3d'};
 const VIEW = {AF: [[20, 3], 1.4], AS: [[90, 30], 1.3], EU: [[15, 52], 2.4], NA: [[-98, 40], 1.4], SA: [[-60, -18], 1.5], OC: [[145, -25], 1.6]};
@@ -362,7 +362,8 @@ function compass(from, to) {           // 8-point direction of `to` as seen from
   const b = Math.atan2(Math.sin(dl) * Math.cos(p2), Math.cos(p1) * Math.sin(p2) - Math.sin(p1) * Math.cos(p2) * Math.cos(dl)) / R;
   return ['north', 'north-east', 'east', 'south-east', 'south', 'south-west', 'west', 'north-west'][Math.round(((b + 360) % 360) / 45) % 8];
 }
-const scoreFor = km => Math.round(100 * Math.exp(-km / 800));
+const FULL_MISS = 5000;                // km at which a pin scores zero
+const scoreFor = km => Math.round(100 * Math.max(0, 1 - km / FULL_MISS));   // even drop-off: every 50 km costs one point
 function fmt(km) { const v = set.miles ? km * 0.621371 : km, u = set.miles ? 'mi' : 'km'; return v < 10 ? `under 10 ${u}` : Math.round(v).toLocaleString() + ' ' + u; }
 
 // ---------- Picking what to ask ----------
