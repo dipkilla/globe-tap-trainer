@@ -1,9 +1,9 @@
 'use strict';
-// Globe Tap Trainer. Data tables live in data.js; map outlines in world110.json (fast) and world50.json (detailed).
+// Carty G (Cartography & Geography). Data tables live in data.js; map outlines in world110.json (fast) and world50.json (detailed).
 const $ = id => document.getElementById(id);
 const LIVE_URL = 'https://dipkilla.github.io/globe-tap-trainer/';
 const KM = 6371;
-const VERSION = '6';                  // bump with every release; also in the script tags of index.html, so phones never mix old and new files
+const VERSION = '7';                  // bump with every release; also in the script tags of index.html, so phones never mix old and new files
 const LAND = ['#ecdcae', '#e3c99a', '#f1d3b8', '#d9d3c1', '#cdbf9f'];
 const COL = {good: '#22b565', warn: '#f59e0b', bad: '#ef4d4d', accent: '#ff8a3d'};
 const VIEW = {AF: [[20, 3], 1.4], AS: [[90, 30], 1.3], EU: [[15, 52], 2.4], NA: [[-98, 40], 1.4], SA: [[-60, -18], 1.5], OC: [[145, -25], 1.6]};
@@ -536,7 +536,7 @@ $('hintBtn').onclick = () => {
 // ---------- Results ----------
 function shareText(d) {
   const sq = d.pts.map(p => p >= 90 ? '🟩' : p >= 70 ? '🟨' : p >= 40 ? '🟧' : '🟥').join('');
-  return `Globe Tap Daily ${d.date}\n${d.total}/500 ${sq}\n${LIVE_URL}`;
+  return `Carty G Daily ${d.date}\n${d.total}/500 ${sq}\n${LIVE_URL}`;
 }
 function copyResult(d, btn) {
   const text = shareText(d), fallback = () => { toast(`${d.total}/500 today. Copying is blocked here.`); };
@@ -571,7 +571,7 @@ function summaryMulti(max) {
   const L = $('list'); L.innerHTML = '';
   S.log.forEach(r => { const li = document.createElement('li'), a = document.createElement('span'), b = document.createElement('span'); a.textContent = r.it.name; b.textContent = r.taps.map(t => t.pts).join(' – '); li.append(a, b); L.appendChild(li); });
   $('retry').hidden = true; $('again').hidden = false; $('again').textContent = 'Rematch';
-  setShare(`Globe Tap, ${S.label}: ${rank.map(r => `${r.name} ${r.total}`).join(', ')}. Play: ${LIVE_URL}`);
+  setShare(`Carty G, ${S.label}: ${rank.map(r => `${r.name} ${r.total}`).join(', ')}. Play: ${LIVE_URL}`);
   $('sum').hidden = false;
 }
 function summaryChallenge(max) {
@@ -585,10 +585,10 @@ function summaryChallenge(max) {
   if (others.length) {
     const top = [...others].sort((a, b) => b.total - a.total)[0], d = S.total - top.total;
     line = d > 0 ? `You beat ${top.name} by ${d}.` : d < 0 ? `${top.name} still leads by ${-d}.` : `Dead level with ${top.name}.`;
-    text = `Globe Tap (${S.label}): ${board.map(b => `${b.name} ${b.total}`).join(', ')}. ${d > 0 ? 'Your move' : 'Rematch?'} ${link}`;
+    text = `Carty G (${S.label}): ${board.map(b => `${b.name} ${b.total}`).join(', ')}. ${d > 0 ? 'Your move' : 'Rematch?'} ${link}`;
   } else {
     line = c.mine ? 'Text your score so they know what to beat.' : 'Text your score back.';
-    text = `I scored ${S.total}/${max} on ${c.mine ? 'our' : 'your'} Globe Tap challenge (${S.label}). Same ${c.n} places, beat me: ${link}`;
+    text = `I scored ${S.total}/${max} on ${c.mine ? 'our' : 'your'} Carty G challenge (${S.label}). Same ${c.n} places, beat me: ${link}`;
   }
   S.chLine = line; incoming = {seed: c.seed, cat: c.cat, reg: c.reg, n: c.n, board, mine: c.mine}; setShare(text);
 }
@@ -703,7 +703,7 @@ function withMine(c) {                 // the link's scoreboard plus my own save
 let draftCh = null;
 function prepChallenge() {             // keeps the Challenge by text link ready, so one tap opens the draft
   draftCh = {seed: Math.floor(Math.random() * 2147483647), cat: set.cat, reg: set.region, n: set.rounds, board: []};
-  $('chBtn').href = SMS + encodeURIComponent(`Globe Tap challenge: ${catLabel(set.cat, set.region)}, ${set.rounds} rounds. Same places for both of us. Play here: ${chLink(draftCh)}`);
+  $('chBtn').href = SMS + encodeURIComponent(`Carty G challenge: ${catLabel(set.cat, set.region)}, ${set.rounds} rounds. Same places for both of us. Play here: ${chLink(draftCh)}`);
 }
 function startChallenge(c) {
   startSession('tap', challengeItems(c), catLabel(c.cat, c.reg));
@@ -736,7 +736,7 @@ function renderIncoming() {
   boardRows($('inBoard'), board);
   $('acceptBtn').hidden = played; $('acceptBtn').textContent = c.mine ? 'Play your turn' : 'Accept challenge';
   $('inText').hidden = !played;
-  if (played) $('inText').href = SMS + encodeURIComponent(`Globe Tap (${label}): ${board.map(b => `${b.name} ${b.total}`).join(', ')}. ${chLink({seed: c.seed, cat: c.cat, reg: c.reg, n: c.n, board})}`);
+  if (played) $('inText').href = SMS + encodeURIComponent(`Carty G (${label}): ${board.map(b => `${b.name} ${b.total}`).join(', ')}. ${chLink({seed: c.seed, cat: c.cat, reg: c.reg, n: c.n, board})}`);
 }
 
 // ---------- Explore ----------
