@@ -87,7 +87,7 @@ body:not(.home) #home{display:none}
 #weakBtn{grid-column:1/-1}
 #incoming{margin-top:12px;border:2px solid var(--accent);border-radius:16px;padding:14px;background:var(--accent2)}
 #incoming b{display:block;font-size:17px;margin:2px 0 6px}
-#incoming .btn{width:100%;margin-top:8px}
+#incoming .btn{width:100%;margin-top:8px;display:block}
 .board{list-style:none;margin:0;padding:0}
 .board li{display:flex;justify-content:space-between;gap:10px;padding:6px 0;font-size:15px;font-weight:650;font-variant-numeric:tabular-nums}
 .board li i{font-style:normal;display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:8px}
@@ -114,10 +114,12 @@ body:not(.home) #home{display:none}
     </div>
 
     <div id="incoming" hidden>
-      <div class="eyebrow">You've been challenged</div>
+      <div class="eyebrow" id="inEy">You've been challenged</div>
       <b id="inT"></b>
       <ul class="board" id="inBoard"></ul>
       <button class="btn" id="acceptBtn">Accept challenge</button>
+      <a class="btn" id="inText" hidden>Text the scoreboard</a>
+      <button class="btn ghost" id="inX">Dismiss</button>
     </div>
 
     <h2 class="eyebrow">Practice</h2>
@@ -132,12 +134,12 @@ body:not(.home) #home{display:none}
     </div>
     <button class="btn" id="startBtn">Start practice</button>
     <h2 class="eyebrow">Play with friends</h2>
-    <input id="pname" class="field" type="text" maxlength="14" placeholder="Your name" autocomplete="off" aria-label="Your name">
+    <input id="pname" class="field" type="text" maxlength="14" placeholder="Your name (optional)" autocomplete="off" aria-label="Your name">
     <div id="friends">
-      <button class="btn ghost" id="chBtn">Challenge by text</button>
+      <a class="btn ghost" id="chBtn">Challenge by text</a>
       <button class="btn ghost" id="ppBtn">Pass &amp; play</button>
     </div>
-    <p class="note">Both use the practice choices above. A text challenge sends the same places and your score to beat. Pass &amp; play is teams taking turns on this phone.</p>
+    <p class="note">Both use the practice choices above. Challenge by text opens a text draft with a link to the same places: add your contact in Messages, send it, then play your turn. Pass &amp; play is teams taking turns on this phone.</p>
 
     <h2 class="eyebrow">More ways to study</h2>
     <div id="more">
@@ -244,7 +246,7 @@ a.btn{text-decoration:none;text-align:center}
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/d3/7.9.0/d3.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/topojson/3.0.2/topojson.min.js"></script>
-<script src="data.js?v=5"></script>
-<script src="app.js?v=5"></script>
+<script src="data.js?v=6"></script>
+<script src="app.js?v=6"></script>
 </body>
 </html>

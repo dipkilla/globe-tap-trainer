@@ -3,7 +3,7 @@
 const $ = id => document.getElementById(id);
 const LIVE_URL = 'https://dipkilla.github.io/globe-tap-trainer/';
 const KM = 6371;
-const VERSION = '5';                  // bump with every release; also in the script tags of index.html, so phones never mix old and new files
+const VERSION = '6';                  // bump with every release; also in the script tags of index.html, so phones never mix old and new files
 const LAND = ['#ecdcae', '#e3c99a', '#f1d3b8', '#d9d3c1', '#cdbf9f'];
 const COL = {good: '#22b565', warn: '#f59e0b', bad: '#ef4d4d', accent: '#ff8a3d'};
 const VIEW = {AF: [[20, 3], 1.4], AS: [[90, 30], 1.3], EU: [[15, 52], 2.4], NA: [[-98, 40], 1.4], SA: [[-60, -18], 1.5], OC: [[145, -25], 1.6]};
@@ -543,7 +543,7 @@ function copyResult(d, btn) {
   if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(() => { btn.textContent = 'Copied'; }, fallback); else fallback();
 }
 function setShare(text) {              // shows an editable text draft and wires the Text and Copy buttons
-  const o = $('shareOut'), sms = /iPhone|iPad|iPod/.test(navigator.userAgent) ? 'sms:&body=' : 'sms:?body=';
+  const o = $('shareOut'), sms = SMS;
   $('draft').hidden = $('shareBtn').hidden = $('textBtn').hidden = !text; $('shareBtn').textContent = 'Copy';
   if (!text) return;
   o.value = text;
@@ -575,9 +575,11 @@ function summaryMulti(max) {
   $('sum').hidden = false;
 }
 function summaryChallenge(max) {
-  const c = S.ch, me = set.name, mine = {name: me, pts: S.log.map(r => r.pts), total: S.total};
+  const c = S.ch, me = set.name || (c.mine ? 'Challenger' : 'Friend'), mine = {name: me, pts: S.log.map(r => r.pts), total: S.total};
   const others = c.board.filter(b => b.name !== me), board = others.concat(mine).sort((a, b) => b.total - a.total);
-  const out = {seed: c.seed, cat: c.cat, reg: c.reg, n: c.n, board}, link = LIVE_URL + '?c=' + encodeURIComponent(encodeCh(out));
+  const link = chLink({seed: c.seed, cat: c.cat, reg: c.reg, n: c.n, board});
+  const keys = Object.keys(chRes); if (keys.length > 30) delete chRes[keys[0]];
+  chRes[chKey(c)] = {name: me, pts: mine.pts}; save('gtt-chres', chRes); save('gtt-pending', null);
   boardRows($('board'), board); $('board').hidden = false;
   let line, text;
   if (others.length) {
@@ -585,10 +587,10 @@ function summaryChallenge(max) {
     line = d > 0 ? `You beat ${top.name} by ${d}.` : d < 0 ? `${top.name} still leads by ${-d}.` : `Dead level with ${top.name}.`;
     text = `Globe Tap (${S.label}): ${board.map(b => `${b.name} ${b.total}`).join(', ')}. ${d > 0 ? 'Your move' : 'Rematch?'} ${link}`;
   } else {
-    line = `Now send it. They get the same ${c.n} places.`;
-    text = `I scored ${S.total}/${max} on Globe Tap (${S.label}). Same ${c.n} places, beat me: ${link}`;
+    line = c.mine ? 'Text your score so they know what to beat.' : 'Text your score back.';
+    text = `I scored ${S.total}/${max} on ${c.mine ? 'our' : 'your'} Globe Tap challenge (${S.label}). Same ${c.n} places, beat me: ${link}`;
   }
-  S.chLine = line; incoming = null; setShare(text);
+  S.chLine = line; incoming = {seed: c.seed, cat: c.cat, reg: c.reg, n: c.n, board, mine: c.mine}; setShare(text);
 }
 function summary() {
   S.phase = 'done';
@@ -655,7 +657,7 @@ function renderHome() {
     row.firstChild.textContent = name; P.appendChild(row);
   });
   if (document.activeElement !== $('pname')) $('pname').value = set.name || '';
-  renderIncoming();
+  renderIncoming(); prepChallenge();
   syncTopo();
   $('tConfirm').checked = set.confirm; $('tHard').checked = set.hard; $('tTiny').checked = set.tiny; $('tMiles').checked = set.miles;
 }
@@ -689,17 +691,31 @@ function challengeItems(c) {           // same seed gives the same places on eve
   for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(r() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
   return a.slice(0, c.n);
 }
-function needName() {
-  if (set.name) return false;
-  toast('Add your name first so friends know who sent it.'); $('pname').focus(); return true;
+const SMS = /iPhone|iPad|iPod/.test(navigator.userAgent) ? 'sms:&body=' : 'sms:?body=';
+const chLink = c => LIVE_URL + '?c=' + encodeURIComponent(encodeCh(c));
+const chKey = c => c.seed.toString(36);
+let chRes = load('gtt-chres', {}); if (!chRes || typeof chRes !== 'object') chRes = {};   // my own result per challenge
+function withMine(c) {                 // the link's scoreboard plus my own saved result for this challenge
+  const r = chRes[chKey(c)], board = c.board.slice();
+  if (r && !board.some(b => b.name === r.name)) board.push({name: r.name, pts: r.pts, total: r.pts.reduce((a, b) => a + b, 0)});
+  return board.sort((a, b) => b.total - a.total);
+}
+let draftCh = null;
+function prepChallenge() {             // keeps the Challenge by text link ready, so one tap opens the draft
+  draftCh = {seed: Math.floor(Math.random() * 2147483647), cat: set.cat, reg: set.region, n: set.rounds, board: []};
+  $('chBtn').href = SMS + encodeURIComponent(`Globe Tap challenge: ${catLabel(set.cat, set.region)}, ${set.rounds} rounds. Same places for both of us. Play here: ${chLink(draftCh)}`);
 }
 function startChallenge(c) {
-  if (needName()) return;
   startSession('tap', challengeItems(c), catLabel(c.cat, c.reg));
   if (S) { S.ch = c; ask(); }
 }
+$('chBtn').addEventListener('click', () => {
+  const c = Object.assign({mine: true}, draftCh);
+  save('gtt-pending', c);              // saved right away, in case the phone reloads the page on the way back from Messages
+  setTimeout(() => { incoming = c; renderHome(); $('home').scrollTop = 0; toast('Draft opened in Messages. Add your contact and send, then play your turn.', 5000); }, 500);
+});
+$('inX').onclick = () => { incoming = null; save('gtt-pending', null); renderHome(); };
 $('pname').addEventListener('input', e => { set.name = cleanName(e.target.value); saveSet(); });
-$('chBtn').onclick = () => startChallenge({seed: Math.floor(Math.random() * 2147483647), cat: set.cat, reg: set.region, n: set.rounds, board: []});
 $('acceptBtn').onclick = () => { if (incoming) startChallenge(incoming); };
 $('ppBtn').onclick = () => { const n = load('gtt-sides', ['Team 1', 'Team 2']); ['s1', 's2', 's3', 's4'].forEach((id, i) => $(id).value = n[i] || ''); $('pp').hidden = false; };
 $('ppCancel').onclick = () => { $('pp').hidden = true; };
@@ -714,10 +730,13 @@ function startPP(names) {
 }
 function renderIncoming() {
   const c = incoming; $('incoming').hidden = !c; if (!c) return;
-  const top = [...c.board].sort((a, b) => b.total - a.total), played = c.board.some(b => b.name === set.name && set.name);
-  $('inT').textContent = `${catLabel(c.cat, c.reg)} · ${c.n} rounds` + (top.length ? ` · beat ${top[0].total}` : '');
-  boardRows($('inBoard'), top);
-  $('acceptBtn').textContent = played ? 'Play it again' : 'Accept challenge';
+  const board = withMine(c), played = !!chRes[chKey(c)], label = catLabel(c.cat, c.reg);
+  $('inEy').textContent = played ? 'Challenge scoreboard' : c.mine ? 'Your challenge is out' : "You've been challenged";
+  $('inT').textContent = `${label} · ${c.n} rounds` + (played ? (board.length > 1 ? ` · ${board[0].name} leads` : ' · waiting for their score') : board.length ? ` · beat ${board[0].total}` : '');
+  boardRows($('inBoard'), board);
+  $('acceptBtn').hidden = played; $('acceptBtn').textContent = c.mine ? 'Play your turn' : 'Accept challenge';
+  $('inText').hidden = !played;
+  if (played) $('inText').href = SMS + encodeURIComponent(`Globe Tap (${label}): ${board.map(b => `${b.name} ${b.total}`).join(', ')}. ${chLink({seed: c.seed, cat: c.cat, reg: c.reg, n: c.n, board})}`);
 }
 
 // ---------- Explore ----------
@@ -769,6 +788,7 @@ function boot() {
   if ($('ver')) $('ver').textContent = 'Version ' + VERSION;
   if (set.topo) initTerrain();
   try { const q = new URLSearchParams(location.search).get('c'); if (q) incoming = decodeCh(q); } catch (e) {}
+  if (!incoming) { const pd = load('gtt-pending', null); if (pd && pd.seed >= 0 && CATS[pd.cat]) incoming = pd; }
   renderHome();
   fetch('world110.json?v=' + VERSION).then(r => r.json()).then(w => {
     lo = prep(w); $('loading').hidden = true; resize();
