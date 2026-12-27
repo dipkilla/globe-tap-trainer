@@ -3,6 +3,7 @@
 const $ = id => document.getElementById(id);
 const LIVE_URL = 'https://dipkilla.github.io/globe-tap-trainer/';
 const KM = 6371;
+const VERSION = '5';                  // bump with every release; also in the script tags of index.html, so phones never mix old and new files
 const LAND = ['#ecdcae', '#e3c99a', '#f1d3b8', '#d9d3c1', '#cdbf9f'];
 const COL = {good: '#22b565', warn: '#f59e0b', bad: '#ef4d4d', accent: '#ff8a3d'};
 const VIEW = {AF: [[20, 3], 1.4], AS: [[90, 30], 1.3], EU: [[15, 52], 2.4], NA: [[-98, 40], 1.4], SA: [[-60, -18], 1.5], OC: [[145, -25], 1.6]};
@@ -82,7 +83,7 @@ function resize() {
 const glc = $('gl'); let gl = null, glU = null, glReady = false;
 function initTerrain() {
   if (gl !== null) return;
-  try { gl = glc.getContext('webgl', {antialias: false}) || false; } catch (e) { gl = false; }
+  try { gl = glc.getContext('webgl', {antialias: false, preserveDrawingBuffer: true}) || false; } catch (e) { gl = false; }
   const fail = () => { gl = false; glReady = false; set.topo = false; saveSet(); syncTopo(); toast('Terrain is not available on this device.'); invalidate(); };
   if (!gl) return fail();
   const sh = (type, src) => { const o = gl.createShader(type); gl.shaderSource(o, src); gl.compileShader(o); return o; };
@@ -117,7 +118,7 @@ void main(){
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     glReady = true; invalidate();
   };
-  img.onerror = fail; img.src = 'terrain.jpg';
+  img.onerror = fail; img.src = 'terrain.jpg?v=' + VERSION;
   glc.addEventListener('webglcontextlost', e => { e.preventDefault(); gl = null; glReady = false; invalidate(); });
 }
 function drawTerrain(cx, cy, sc) {
@@ -765,12 +766,13 @@ addEventListener('keydown', e => {
 new ResizeObserver(resize).observe($('stage'));
 new ResizeObserver(() => { homeH = $('home').getBoundingClientRect().height; invalidate(); }).observe($('home'));
 function boot() {
+  if ($('ver')) $('ver').textContent = 'Version ' + VERSION;
   if (set.topo) initTerrain();
   try { const q = new URLSearchParams(location.search).get('c'); if (q) incoming = decodeCh(q); } catch (e) {}
   renderHome();
-  fetch('world110.json').then(r => r.json()).then(w => {
+  fetch('world110.json?v=' + VERSION).then(r => r.json()).then(w => {
     lo = prep(w); $('loading').hidden = true; resize();
-    return fetch('world50.json').then(r => r.json()).then(w2 => { hi = prep(w2); renderHome(); invalidate(); });
+    return fetch('world50.json?v=' + VERSION).then(r => r.json()).then(w2 => { hi = prep(w2); renderHome(); invalidate(); });
   }).catch(() => { if (!lo) $('loading').textContent = 'The map could not load. Try reopening the page.'; });
 }
 const hot = window.claude && window.claude.hot;
