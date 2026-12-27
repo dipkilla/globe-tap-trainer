@@ -6,6 +6,7 @@ const KM = 6371;
 const LAND = ['#ecdcae', '#e3c99a', '#f1d3b8', '#d9d3c1', '#cdbf9f'];
 const COL = {good: '#22b565', warn: '#f59e0b', bad: '#ef4d4d', accent: '#ff8a3d'};
 const VIEW = {AF: [[20, 3], 1.4], AS: [[90, 30], 1.3], EU: [[15, 52], 2.4], NA: [[-98, 40], 1.4], SA: [[-60, -18], 1.5], OC: [[145, -25], 1.6]};
+const SIDE = ['#ff8a3d', '#38bdf8', '#c084fc', '#facc15'];
 const CATS = {country: 'Countries', capital: 'Capitals', city: 'Cities', place: 'Landmarks', mix: 'Mix'};
 
 // ---------- Saved state (this browser only) ----------
@@ -203,24 +204,25 @@ function drawRound(now) {
   const it = S.cur;
   if (S.phase === 'ask') {
     if (S.kind === 'name' && it.tiny) ring(it.ll, COL.accent);
-    if (S.tap && vis(S.tap)) drawPin(proj(S.tap), COL.accent);
+    if (S.tap && vis(S.tap)) drawPin(proj(S.tap), S.sides ? S.sides[S.turn].color : COL.accent);
     return;
   }
   if (S.phase !== 'reveal') return;
   const p = reveal ? clamp((now - reveal.t0) / reveal.dur, 0, 1) : 1, e = 1 - Math.pow(1 - p, 3);
-  if (S.tap) {
-    const target = S.near || it.ll;
-    if (S.km > 0) {
-      const ip = d3.geoInterpolate(S.tap, target), n = 28, k = Math.max(1, Math.round(n * e)), pts = [];
+  const shown = S.sides ? S.taps.map((r, i) => ({ll: r.ll, near: r.near, km: r.km, color: S.sides[i].color})) : S.tap ? [{ll: S.tap, near: S.near, km: S.km, color: COL.accent}] : [];
+  for (const T of shown) {
+    const target = T.near || it.ll;
+    if (T.km > 0) {
+      const ip = d3.geoInterpolate(T.ll, target), n = 28, k = Math.max(1, Math.round(n * e)), pts = [];
       for (let i = 0; i <= k; i++) pts.push(ip(i / n));
       ctx.beginPath(); path({type: 'LineString', coordinates: pts});
-      ctx.setLineDash([7, 5]); ctx.lineWidth = 2.2; ctx.strokeStyle = 'rgba(255,255,255,.95)'; ctx.stroke(); ctx.setLineDash([]);
+      ctx.setLineDash([7, 5]); ctx.lineWidth = 2.2; ctx.strokeStyle = S.sides ? T.color : 'rgba(255,255,255,.95)'; ctx.stroke(); ctx.setLineDash([]);
     }
-    if (p < 1 && vis(it.ll)) {
+    if (T === shown[0] && p < 1 && vis(it.ll)) {
       const q = proj(it.ll);
       for (let j = 0; j < 2; j++) { const u = (p + j * .5) % 1; ctx.beginPath(); ctx.arc(q[0], q[1], 8 + u * 34, 0, 7); ctx.lineWidth = 2.5; ctx.strokeStyle = `rgba(34,181,101,${1 - u})`; ctx.stroke(); }
     }
-    if (vis(S.tap)) drawPin(proj(S.tap), COL.accent);
+    if (vis(T.ll)) drawPin(proj(T.ll), T.color);
   }
   if (vis(it.ll)) {
     const q = proj(it.ll);
@@ -336,7 +338,7 @@ function setScreen(s) {
 }
 let toastT = 0;
 function toast(msg, ms) { const t = $('toast'); t.textContent = msg; t.classList.remove('off'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.add('off'), ms || 2600); }
-function show(...which) { for (const id of ['idle', 'placed', 'opts', 'res', 'exp']) $(id).hidden = !which.includes(id); }
+function show(...which) { for (const id of ['idle', 'placed', 'pass', 'mres', 'opts', 'res', 'exp']) $(id).hidden = !which.includes(id); }
 
 function startSession(kind, items, label, daily) {
   if (!items.length) return toast('Nothing to study with those settings yet.');
@@ -345,11 +347,14 @@ function startSession(kind, items, label, daily) {
   if (!load('gtt-seen', 0)) { toast('Drag to spin · pinch to zoom · tap to drop a pin', 4200); save('gtt-seen', 1); }
   ask();
 }
+function hudMeta() {
+  $('round').textContent = (S.sides ? `${S.sides[S.turn].name}'s turn` : S.label) + ` · ${S.i + 1} of ${S.queue.length}`;
+  $('score').textContent = S.sides ? S.sides.map(x => x.total).join(' – ') : `${S.total} pts`;
+}
 function ask() {
   const it = S.cur = S.queue[S.i];
   S.phase = 'ask'; S.tap = S.hitName = S.near = null; S.km = 0; S.hint = false; reveal = null;
-  $('round').textContent = `${S.label} · ${S.i + 1} of ${S.queue.length}`;
-  $('score').textContent = `${S.total} pts`;
+  S.turn = 0; S.taps = []; hudMeta();
   $('bar').firstElementChild.style.width = (S.i / S.queue.length * 100) + '%';
   if (S.kind === 'name') {
     $('ask').textContent = 'Which country is this?';
@@ -363,7 +368,7 @@ function ask() {
     $('ask').querySelector('em').textContent = it.name;
     if (it.type === 'city') $('ask').querySelector('small').textContent = it.sub;
     $('idleText').textContent = it.type === 'country' ? 'Spin the globe and tap the country.' : 'Spin the globe and tap as close as you can.';
-    $('hintBtn').disabled = false; show('idle');
+    $('hintBtn').disabled = false; $('hintBtn').hidden = !!(S.sides || S.ch); show('idle');
     const v = VIEW[set.region]; if (S.regionView && v) fly(v[0], v[1]); else fly([-rot[0], -rot[1]], 1);
   }
 }
@@ -374,20 +379,48 @@ function tapAt(x, y) {
   if (screen === 'explore') return exploreTap(x, y, ll);
   if (!S || S.phase !== 'ask' || S.kind !== 'tap') return;
   S.tap = ll;
-  if (set.confirm) { show('placed'); invalidate(); } else lockIn();
+  if (set.confirm || S.sides) { show('placed'); invalidate(); } else lockIn();
+}
+function evalTap(it, ll) {
+  let km, near = null, hitName = null;
+  if (it.type === 'country') {
+    const hit = countryAt(ll); hitName = hit ? hit.properties.name : null;
+    if (hitName === it.atlas) km = 0;
+    else { const n = nearestOn(featOf(it), ll); km = n.km < 25 ? 0 : n.km; near = km ? n.pt : null; }
+  } else { km = d3.geoDistance(ll, it.ll) * KM; if (km < 20) km = 0; }
+  return {ll, km, near, hitName, pts: scoreFor(km)};
 }
 function lockIn() {
   if (!S || S.phase !== 'ask' || !S.tap) return;
-  const it = S.cur, ll = S.tap; let km;
-  if (it.type === 'country') {
-    const f = featOf(it), hit = countryAt(ll);
-    S.hitName = hit ? hit.properties.name : null;
-    if (S.hitName === it.atlas) km = 0;
-    else { const n = nearestOn(f, ll); km = n.km < 25 ? 0 : n.km; S.near = km ? n.pt : null; }
-  } else { km = d3.geoDistance(ll, it.ll) * KM; if (km < 20) km = 0; }
-  let pts = scoreFor(km); if (S.hint) pts = Math.round(pts * .75);
-  finish(pts, km);
+  const r = evalTap(S.cur, S.tap);
+  if (S.sides) {
+    S.taps.push(r); S.tap = null;
+    if (S.turn < S.sides.length - 1) { S.turn++; S.phase = 'pass'; $('passT').textContent = 'Pass to ' + S.sides[S.turn].name; show('pass'); invalidate(); }
+    else finishMulti();
+    return;
+  }
+  S.hitName = r.hitName; S.near = r.near;
+  finish(S.hint ? Math.round(r.pts * .75) : r.pts, r.km);
 }
+function finishMulti() {
+  const it = S.cur;
+  S.phase = 'reveal'; S.taps.forEach((r, i) => S.sides[i].total += r.pts); S.log.push({it, taps: S.taps});
+  hudMeta(); $('bar').firstElementChild.style.width = ((S.i + 1) / S.queue.length * 100) + '%';
+  const best = Math.max(...S.taps.map(r => r.pts)), win = S.taps.filter(r => r.pts === best);
+  $('mresT').textContent = win.length > 1 ? 'Round tied' : S.sides[S.taps.indexOf(win[0])].name + ' takes it';
+  const L = $('mresL'); L.innerHTML = '';
+  S.taps.forEach((r, i) => {
+    const li = document.createElement('li'), a = document.createElement('span'), b = document.createElement('span'), dot = document.createElement('i');
+    dot.style.background = S.sides[i].color; a.append(dot, S.sides[i].name + (r.km ? ` · ${fmt(r.km)}` : ' · bullseye')); b.textContent = '+' + r.pts;
+    li.append(a, b); L.appendChild(li);
+  });
+  $('mnext').textContent = S.i + 1 < S.queue.length ? 'Next' : 'Results';
+  show('mres');
+  reveal = {t0: performance.now() + (reduce.matches ? -9999 : 350), dur: 1100};
+  const far = Math.max(...S.taps.map(r => r.km)), zt = it.type === 'country' ? clamp(fitZoom(it), 1.6, 5) : 4;
+  fly(it.ll, far > 0 ? clamp(42 / (far / 111.19), 1, zt) : zt);
+}
+$('readyBtn').onclick = () => { if (!S || S.phase !== 'pass') return; S.phase = 'ask'; hudMeta(); show('idle'); toast(S.sides[S.turn].name + ', your turn', 1800); fly([-rot[0], -rot[1]], 1); };
 function answerName(c, btn) {
   if (S.phase !== 'ask') return;
   [...$('opts').children].forEach(b => { b.disabled = true; if (b.textContent === S.cur.name) b.classList.add('ok'); });
@@ -428,7 +461,7 @@ function finish(pts, km) {
   fly(it.ll, km > 0 ? clamp(42 / (km / 111.19), 1, zt) : zt);
 }
 function nextRound() { if (!S || S.phase !== 'reveal') return; if (++S.i < S.queue.length) ask(); else summary(); }
-$('next').onclick = nextRound;
+$('next').onclick = $('mnext').onclick = nextRound;
 $('lockBtn').onclick = lockIn;
 $('hintBtn').onclick = () => {
   if (!S || S.phase !== 'ask') return;
@@ -446,12 +479,61 @@ function copyResult(d, btn) {
   const text = shareText(d), fallback = () => { const o = $('shareOut'); if (!$('sum').hidden) { o.value = text; o.hidden = false; o.focus(); o.select(); } else toast(`${d.total}/500 today`); };
   if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(() => { btn.textContent = 'Copied'; }, fallback); else fallback();
 }
+function setShare(text) {              // wires the Copy and Text buttons on the results card
+  $('shareOut').hidden = true; $('shareBtn').hidden = $('textBtn').hidden = !text; $('shareBtn').textContent = 'Copy';
+  if (!text) return;
+  $('textBtn').href = (/iPhone|iPad|iPod/.test(navigator.userAgent) ? 'sms:&body=' : 'sms:?body=') + encodeURIComponent(text);
+  $('shareBtn').onclick = () => {
+    const fallback = () => { const o = $('shareOut'); o.value = text; o.hidden = false; o.focus(); o.select(); };
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(() => { $('shareBtn').textContent = 'Copied'; }, fallback); else fallback();
+  };
+}
+function boardRows(el, rows) {
+  el.innerHTML = '';
+  rows.forEach((r, i) => {
+    const li = document.createElement('li'), a = document.createElement('span'), b = document.createElement('span');
+    if (r.color) { const dot = document.createElement('i'); dot.style.background = r.color; a.append(dot); }
+    a.append(`${i + 1}. ${r.name}`); b.textContent = r.total; li.append(a, b); el.appendChild(li);
+  });
+}
+function summaryMulti(max) {
+  const rank = [...S.sides].sort((a, b) => b.total - a.total), tie = rank[0].total === rank[1].total, s = S;
+  $('sumTitle').textContent = `Pass & play · ${S.label}`;
+  $('big').textContent = tie ? 'Tie game' : rank[0].name + ' wins';
+  $('verdict').textContent = tie ? `Level at ${rank[0].total} of ${max}.` : `By ${rank[0].total - rank[1].total} points over ${S.queue.length} rounds.`;
+  boardRows($('board'), rank); $('board').hidden = false;
+  const L = $('list'); L.innerHTML = '';
+  S.log.forEach(r => { const li = document.createElement('li'), a = document.createElement('span'), b = document.createElement('span'); a.textContent = r.it.name; b.textContent = r.taps.map(t => t.pts).join(' – '); li.append(a, b); L.appendChild(li); });
+  $('retry').hidden = true; $('again').hidden = false; $('again').textContent = 'Rematch';
+  setShare(`Globe Tap, ${S.label}: ${rank.map(r => `${r.name} ${r.total}`).join(', ')}. Play: ${LIVE_URL}`);
+  $('sum').hidden = false;
+}
+function summaryChallenge(max) {
+  const c = S.ch, me = set.name, mine = {name: me, pts: S.log.map(r => r.pts), total: S.total};
+  const others = c.board.filter(b => b.name !== me), board = others.concat(mine).sort((a, b) => b.total - a.total);
+  const out = {seed: c.seed, cat: c.cat, reg: c.reg, n: c.n, board}, link = LIVE_URL + '?c=' + encodeURIComponent(encodeCh(out));
+  boardRows($('board'), board); $('board').hidden = false;
+  let line, text;
+  if (others.length) {
+    const top = [...others].sort((a, b) => b.total - a.total)[0], d = S.total - top.total;
+    line = d > 0 ? `You beat ${top.name} by ${d}.` : d < 0 ? `${top.name} still leads by ${-d}.` : `Dead level with ${top.name}.`;
+    text = `Globe Tap (${S.label}): ${board.map(b => `${b.name} ${b.total}`).join(', ')}. ${d > 0 ? 'Your move' : 'Rematch?'} ${link}`;
+  } else {
+    line = `Now send it. They get the same ${c.n} places.`;
+    text = `I scored ${S.total}/${max} on Globe Tap (${S.label}). Same ${c.n} places, beat me: ${link}`;
+  }
+  S.chLine = line; incoming = null; setShare(text);
+}
 function summary() {
   S.phase = 'done';
   const max = S.queue.length * 100, pct = S.total / max, secs = Math.round((Date.now() - S.t0) / 1000);
-  $('sumTitle').textContent = `${S.label} · ${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`;
+  $('board').hidden = true; setShare(null);
+  if (S.sides) return summaryMulti(max);
+  if (S.ch) summaryChallenge(max);
+  $('sumTitle').textContent = `${S.ch ? 'Challenge · ' : ''}${S.label} · ${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`;
   $('big').innerHTML = `${S.total} <small>/ ${max}</small>`;
-  $('verdict').textContent = pct >= .9 ? 'Sharp. You know these cold.' : pct >= .7 ? 'Solid. A few spots to tighten up.' : pct >= .45 ? 'Getting there. Run the misses again.' : 'Tough round. Try Explore, then come back.';
+  $('again').textContent = 'Play again';
+  $('verdict').textContent = S.chLine ? S.chLine : pct >= .9 ? 'Sharp. You know these cold.' : pct >= .7 ? 'Solid. A few spots to tighten up.' : pct >= .45 ? 'Getting there. Run the misses again.' : 'Tough round. Try Explore, then come back.';
   const L = $('list'); L.innerHTML = '';
   [...S.log].sort((a, b) => a.pts - b.pts).forEach(r => {
     const li = document.createElement('li'), a = document.createElement('span'), b = document.createElement('span');
@@ -460,8 +542,8 @@ function summary() {
     li.append(a, b); L.appendChild(li);
   });
   const miss = S.log.filter(r => r.pts < 75).map(r => r.it), s = S;
-  $('retry').hidden = !miss.length || s.daily; $('retry').onclick = () => startSession(s.kind, miss, 'Retry');
-  $('again').hidden = s.daily; $('shareBtn').hidden = !s.daily; $('shareOut').hidden = true; $('shareBtn').textContent = 'Copy result';
+  $('retry').hidden = !miss.length || s.daily || !!s.ch; $('retry').onclick = () => startSession(s.kind, miss, 'Retry');
+  $('again').hidden = s.daily || !!s.ch;
   if (s.daily) {
     let d = load('gtt-daily', null);
     if (!d || d.date !== today()) {
@@ -470,11 +552,11 @@ function summary() {
       const p = n => String(n).padStart(2, '0'), yest = `${y.getFullYear()}-${p(y.getMonth() + 1)}-${p(y.getDate())}`;
       save('gtt-streak', {last: today(), n: st.last === yest ? st.n + 1 : 1});
     }
-    $('shareBtn').onclick = () => copyResult(d, $('shareBtn'));
+    setShare(shareText(d));
   }
   $('sum').hidden = false;
 }
-$('again').onclick = () => { const s = S; $('sum').hidden = true; if (s.kind === 'name') startName(); else if (s.label === 'Retry' || s.label === 'Weak spots') startSession('tap', pick(s.queue, s.queue.length), s.label); else startPractice(); };
+$('again').onclick = () => { const s = S; $('sum').hidden = true; if (s.sides) startPP(s.sides.map(x => x.name)); else if (s.kind === 'name') startName(); else if (s.label === 'Retry' || s.label === 'Weak spots') startSession('tap', pick(s.queue, s.queue.length), s.label); else startPractice(); };
 $('sumHome').onclick = $('homeBtn').onclick = () => setScreen('home');
 
 // ---------- Home ----------
@@ -506,6 +588,8 @@ function renderHome() {
     row.innerHTML = `<span></span><div class="track"><i style="width:${items.length ? got / items.length * 100 : 0}%"></i></div><span>${got} / ${items.length}</span>`;
     row.firstChild.textContent = name; P.appendChild(row);
   });
+  if (document.activeElement !== $('pname')) $('pname').value = set.name || '';
+  renderIncoming();
   $('tConfirm').checked = set.confirm; $('tHard').checked = set.hard; $('tTiny').checked = set.tiny; $('tMiles').checked = set.miles;
 }
 for (const [id, key] of [['cats', 'cat'], ['regs', 'region'], ['rnds', 'rounds']])
@@ -514,6 +598,59 @@ for (const [id, key] of [['tConfirm', 'confirm'], ['tHard', 'hard'], ['tTiny', '
   $(id).addEventListener('change', e => { set[key] = e.target.checked; saveSet(); renderHome(); invalidate(); });
 $('startBtn').onclick = startPractice;
 $('nameBtn').onclick = startName;
+
+// ---------- Play with friends: text challenges and pass & play ----------
+let incoming = null;
+const cleanName = s => String(s).replace(/[~:|.]/g, ' ').trim().slice(0, 14);
+const catLabel = (cat, reg) => CATS[cat] + (reg === 'ALL' ? '' : ' · ' + REGION[reg]);
+function encodeCh(c) { return ['1', c.seed.toString(36), c.cat, c.reg, c.n].join('.') + c.board.map(b => '~' + b.name + ':' + b.pts.join('-')).join(''); }
+function decodeCh(str) {
+  try {
+    const [head, ...rest] = str.split('~'), [v, seed, cat, reg, n] = head.split('.'), N = +n, sd = parseInt(seed, 36);
+    if (v !== '1' || !CATS[cat] || !(reg === 'ALL' || REGION[reg]) || !(N >= 1 && N <= 20) || !(sd >= 0)) return null;
+    return {seed: sd, cat, reg, n: N, board: rest.slice(0, 12).map(r => {
+      const [name, p] = r.split(':'), pts = (p || '').split('-').map(Number).filter(x => x >= 0 && x <= 100).slice(0, N);
+      return {name: cleanName(name) || 'Player', pts, total: pts.reduce((a, b) => a + b, 0)};
+    })};
+  } catch (e) { return null; }
+}
+function challengeItems(c) {           // same seed gives the same places on every phone
+  let h = c.seed | 0;
+  const r = () => { h = h + 0x6D2B79F5 | 0; let t = Math.imul(h ^ h >>> 15, 1 | h); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+  const a = pool(c.cat, c.reg).filter(x => !x.tiny);
+  for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(r() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
+  return a.slice(0, c.n);
+}
+function needName() {
+  if (set.name) return false;
+  toast('Add your name first so friends know who sent it.'); $('pname').focus(); return true;
+}
+function startChallenge(c) {
+  if (needName()) return;
+  startSession('tap', challengeItems(c), catLabel(c.cat, c.reg));
+  if (S) { S.ch = c; ask(); }
+}
+$('pname').addEventListener('input', e => { set.name = cleanName(e.target.value); saveSet(); });
+$('chBtn').onclick = () => startChallenge({seed: Math.floor(Math.random() * 2147483647), cat: set.cat, reg: set.region, n: set.rounds, board: []});
+$('acceptBtn').onclick = () => { if (incoming) startChallenge(incoming); };
+$('ppBtn').onclick = () => { const n = load('gtt-sides', ['Team 1', 'Team 2']); ['s1', 's2', 's3', 's4'].forEach((id, i) => $(id).value = n[i] || ''); $('pp').hidden = false; };
+$('ppCancel').onclick = () => { $('pp').hidden = true; };
+$('ppStart').onclick = () => {
+  const names = ['s1', 's2', 's3', 's4'].map(id => cleanName($(id).value)).filter(Boolean);
+  if (names.length < 2) return toast('Name at least two players or teams.');
+  save('gtt-sides', names); $('pp').hidden = true; startPP(names);
+};
+function startPP(names) {
+  startSession('tap', pick(pool(set.cat, set.region), set.rounds), catLabel(set.cat, set.region));
+  if (S) { S.sides = names.map((name, i) => ({name, color: SIDE[i], total: 0})); S.noHist = true; ask(); toast(names[0] + ' goes first', 2200); }
+}
+function renderIncoming() {
+  const c = incoming; $('incoming').hidden = !c; if (!c) return;
+  const top = [...c.board].sort((a, b) => b.total - a.total), played = c.board.some(b => b.name === set.name && set.name);
+  $('inT').textContent = `${catLabel(c.cat, c.reg)} · ${c.n} rounds` + (top.length ? ` · beat ${top[0].total}` : '');
+  boardRows($('inBoard'), top);
+  $('acceptBtn').textContent = played ? 'Play it again' : 'Accept challenge';
+}
 
 // ---------- Explore ----------
 $('exploreBtn').onclick = () => {
@@ -561,6 +698,7 @@ addEventListener('keydown', e => {
 new ResizeObserver(resize).observe($('stage'));
 new ResizeObserver(() => { homeH = $('home').getBoundingClientRect().height; invalidate(); }).observe($('home'));
 function boot() {
+  try { const q = new URLSearchParams(location.search).get('c'); if (q) incoming = decodeCh(q); } catch (e) {}
   renderHome();
   fetch('world110.json').then(r => r.json()).then(w => {
     lo = prep(w); $('loading').hidden = true; resize();

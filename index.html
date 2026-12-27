@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
 <title>Globe Tap Trainer</title>
-<meta name="claude:search" content="A geography study game on a 3D globe floating in space. It names a country, city or landmark and you drop a pin where you think it is, scored 0 to 100 by distance. Has a daily five-place challenge with a streak, practice sessions by region, a name-the-country quiz, an explore mode with search, and progress tracking. Practice tool for map tapping games like MapTap and geography quizzes.">
+<meta name="claude:search" content="A geography study and party game on a 3D globe floating in space. Challenge a friend by text to the same places, or pass one phone between teams. It names a country, city or landmark and you drop a pin where you think it is, scored 0 to 100 by distance. Has a daily five-place challenge with a streak, practice sessions by region, a name-the-country quiz, an explore mode with search, and progress tracking. Practice tool for map tapping games like MapTap and geography quizzes.">
 <style>
 /* Night-atlas look: globe in space, earthy land, one orange accent; panels follow light/dark */
 :root{--panel:#ffffff;--panel2:#f3f5f8;--ink:#162033;--mute:#5f6d7e;--line:#e1e6ec;--accent:#ea580c;--accent2:#fff1e7;--good:#16a34a;--warn:#d97706;--bad:#dc2626;--space:#050a13}
@@ -81,6 +81,16 @@ body:not(.home) #home{display:none}
 #more{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px}
 #more .btn{padding:12px 8px;font-size:15px}
 #weakBtn{grid-column:1/-1}
+#incoming{margin-top:12px;border:2px solid var(--accent);border-radius:16px;padding:14px;background:var(--accent2)}
+#incoming b{display:block;font-size:17px;margin:2px 0 6px}
+#incoming .btn{width:100%;margin-top:8px}
+.board{list-style:none;margin:0;padding:0}
+.board li{display:flex;justify-content:space-between;gap:10px;padding:6px 0;font-size:15px;font-weight:650;font-variant-numeric:tabular-nums}
+.board li i{font-style:normal;display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:8px}
+.field{width:100%;border:1px solid var(--line);background:var(--panel2);border-radius:12px;padding:11px 12px;font-size:16px;user-select:text;-webkit-user-select:text}
+#friends{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px}
+#friends .btn{padding:12px 8px;font-size:15px}
+.note{font-size:12.5px;color:var(--mute);margin:8px 0 0}
 .prow{display:grid;grid-template-columns:92px 1fr 62px;align-items:center;gap:10px;font-size:14px;margin:7px 0}
 .prow .track{height:8px;border-radius:4px;background:var(--panel2);overflow:hidden}
 .prow .track i{display:block;height:100%;background:var(--good);border-radius:4px}
@@ -99,6 +109,13 @@ body:not(.home) #home{display:none}
       <button class="btn" id="dailyBtn">Play</button>
     </div>
 
+    <div id="incoming" hidden>
+      <div class="eyebrow">You've been challenged</div>
+      <b id="inT"></b>
+      <ul class="board" id="inBoard"></ul>
+      <button class="btn" id="acceptBtn">Accept challenge</button>
+    </div>
+
     <h2 class="eyebrow">Practice</h2>
     <div class="chips" id="cats" role="group" aria-label="What to study">
       <button data-v="country">Countries</button><button data-v="capital">Capitals</button><button data-v="city">Cities</button><button data-v="place">Landmarks</button><button data-v="mix">Mix</button>
@@ -110,6 +127,15 @@ body:not(.home) #home{display:none}
       <button data-v="5">5 rounds</button><button data-v="10">10 rounds</button><button data-v="20">20 rounds</button>
     </div>
     <button class="btn" id="startBtn">Start practice</button>
+    <h2 class="eyebrow">Play with friends</h2>
+    <input id="pname" class="field" type="text" maxlength="14" placeholder="Your name" autocomplete="off" aria-label="Your name">
+    <div id="friends">
+      <button class="btn ghost" id="chBtn">Challenge by text</button>
+      <button class="btn ghost" id="ppBtn">Pass &amp; play</button>
+    </div>
+    <p class="note">Both use the practice choices above. A text challenge sends the same places and your score to beat. Pass &amp; play is teams taking turns on this phone.</p>
+
+    <h2 class="eyebrow">More ways to study</h2>
     <div id="more">
       <button class="btn ghost" id="nameBtn">Name the country</button>
       <button class="btn ghost" id="exploreBtn">Explore the globe</button>
@@ -149,6 +175,10 @@ body:not(.home) #home{display:none}
 <section id="sheet">
   <div id="idle" class="row"><div><span id="idleText">Spin the globe and tap where you think it is.</span></div><button class="btn ghost" id="hintBtn">Hint</button></div>
   <div id="placed" class="row" hidden><div><b>Pin placed</b><span>Tap somewhere else to move it.</span></div><button class="btn" id="lockBtn">Lock in</button></div>
+  <div id="pass" class="row" hidden><div><b id="passT"></b><span>Their pin is hidden. No peeking.</span></div><button class="btn" id="readyBtn">Ready</button></div>
+  <div id="mres" hidden>
+    <div class="row"><div><b id="mresT"></b><ul class="board" id="mresL"></ul></div><button class="btn" id="mnext">Next</button></div>
+  </div>
   <div id="opts" hidden></div>
   <div id="res" hidden>
     <div class="row"><div id="pts"></div><div><b id="resT"></b><span id="resS"></span></div><button class="btn" id="next">Next</button></div>
@@ -172,19 +202,37 @@ body:not(.home) #home{display:none}
 #list li span:last-child{font-weight:750;font-variant-numeric:tabular-nums}
 #list .lo{color:var(--bad)}#list .hi{color:var(--good)}
 #shareOut{width:100%;min-height:96px;border:1px solid var(--line);background:var(--panel2);border-radius:12px;padding:10px;margin-bottom:10px;font-size:14px;user-select:text;-webkit-user-select:text;resize:none}
+#board{border-top:1px solid var(--line);margin-bottom:10px;padding-top:4px}
+a.btn{text-decoration:none;text-align:center}
+#pp{position:fixed;inset:0;background:rgba(3,8,16,.6);display:grid;place-items:end center;z-index:6}
+#ppCard{background:var(--panel);width:100%;max-width:560px;border-radius:22px 22px 0 0;padding:20px 18px calc(18px + env(safe-area-inset-bottom));display:grid;gap:8px}
+#ppCard h3{margin:0 0 2px;font-size:20px}
+#ppActs{display:flex;gap:8px;margin-top:6px}#ppActs .btn{flex:1}
 #acts{display:flex;gap:8px;flex-wrap:wrap}#acts .btn{flex:1;white-space:nowrap}
 </style>
 <div id="sum" hidden><div id="card" role="dialog" aria-label="Session results">
   <div class="eyebrow" id="sumTitle">Session done</div>
   <div id="big"></div><div id="verdict"></div>
+  <ul class="board" id="board" hidden></ul>
   <ul id="list"></ul>
   <textarea id="shareOut" readonly hidden aria-label="Result to copy"></textarea>
   <div id="acts">
     <button class="btn ghost" id="sumHome">Home</button>
     <button class="btn ghost" id="retry">Retry misses</button>
     <button class="btn" id="again">Play again</button>
-    <button class="btn" id="shareBtn" hidden>Copy result</button>
+    <button class="btn ghost" id="shareBtn" hidden>Copy</button>
+    <a class="btn" id="textBtn" hidden>Text it</a>
   </div>
+</div></div>
+
+<div id="pp" hidden><div id="ppCard" role="dialog" aria-label="Pass and play setup">
+  <h3>Pass &amp; play</h3>
+  <span class="note" style="margin:0 0 4px">Name two to four players or teams. Each takes a turn on every place, then all pins are revealed.</span>
+  <input class="field" id="s1" maxlength="14" placeholder="Team 1" aria-label="Side 1 name">
+  <input class="field" id="s2" maxlength="14" placeholder="Team 2" aria-label="Side 2 name">
+  <input class="field" id="s3" maxlength="14" placeholder="Team 3 (optional)" aria-label="Side 3 name">
+  <input class="field" id="s4" maxlength="14" placeholder="Team 4 (optional)" aria-label="Side 4 name">
+  <div id="ppActs"><button class="btn ghost" id="ppCancel">Cancel</button><button class="btn" id="ppStart">Start game</button></div>
 </div></div>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/d3/7.9.0/d3.min.js"></script>
