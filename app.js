@@ -13,7 +13,7 @@ const CATS = {country: 'Countries', capital: 'Capitals', city: 'Cities', place: 
 const load = (k, d) => { try { const v = JSON.parse(localStorage.getItem(k)); return v == null ? d : v; } catch (e) { return d; } };
 const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
 let hist = load('gtt-hist', {}); if (!hist || typeof hist !== 'object') hist = {};   // key -> [times seen, total points]
-const set = Object.assign({confirm: true, hard: false, miles: false, tiny: true, cat: 'country', region: 'ALL', rounds: 10}, load('gtt-set', {}));
+const set = Object.assign({topo: false, confirm: true, hard: false, miles: false, tiny: true, cat: 'country', region: 'ALL', rounds: 10}, load('gtt-set', {}));
 const saveSet = () => save('gtt-set', set);
 
 // ---------- Study items ----------
@@ -67,7 +67,7 @@ function view() {
 function resize() {
   const r = $('stage').getBoundingClientRect();
   W = r.width; H = r.height; dpr = Math.min(window.devicePixelRatio || 1, 2);
-  cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
+  cv.width = glc.width = Math.round(W * dpr); cv.height = glc.height = Math.round(H * dpr);
   stars = document.createElement('canvas'); stars.width = cv.width; stars.height = cv.height;
   const s = stars.getContext('2d'); let seed = 7;
   const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
@@ -77,6 +77,57 @@ function resize() {
   }
   invalidate();
 }
+
+// ---------- Terrain layer: a WebGL globe under the 2D canvas, seen through the land ----------
+const glc = $('gl'); let gl = null, glU = null, glReady = false;
+function initTerrain() {
+  if (gl !== null) return;
+  try { gl = glc.getContext('webgl', {antialias: false}) || false; } catch (e) { gl = false; }
+  const fail = () => { gl = false; glReady = false; set.topo = false; saveSet(); syncTopo(); toast('Terrain is not available on this device.'); invalidate(); };
+  if (!gl) return fail();
+  const sh = (type, src) => { const o = gl.createShader(type); gl.shaderSource(o, src); gl.compileShader(o); return o; };
+  const prog = gl.createProgram();
+  gl.attachShader(prog, sh(gl.VERTEX_SHADER, 'attribute vec2 a;void main(){gl_Position=vec4(a,0.,1.);}'));
+  gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, `
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
+precision mediump float;
+#endif
+uniform vec2 c; uniform float r; uniform vec2 rot; uniform sampler2D t;
+void main(){
+  vec2 q=(gl_FragCoord.xy-c)/r; float d=dot(q,q);
+  if(d>1.0){gl_FragColor=vec4(0.0);return;}
+  float z=sqrt(1.0-d),l=rot.x,p=rot.y;
+  vec3 P=q.x*vec3(-sin(l),cos(l),0.0)+q.y*vec3(-sin(p)*cos(l),-sin(p)*sin(l),cos(p))+z*vec3(cos(p)*cos(l),cos(p)*sin(l),sin(p));
+  gl_FragColor=vec4(texture2D(t,vec2(atan(P.y,P.x)/6.2831853+0.5,0.5-asin(clamp(P.z,-1.0,1.0))/3.14159265)).rgb,1.0);
+}`));
+  gl.linkProgram(prog);
+  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) return fail();
+  gl.useProgram(prog);
+  gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+  const a = gl.getAttribLocation(prog, 'a'); gl.enableVertexAttribArray(a); gl.vertexAttribPointer(a, 2, gl.FLOAT, false, 0, 0);
+  glU = {c: gl.getUniformLocation(prog, 'c'), r: gl.getUniformLocation(prog, 'r'), rot: gl.getUniformLocation(prog, 'rot')};
+  const img = new Image();
+  img.onload = () => {
+    gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, img);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    glReady = true; invalidate();
+  };
+  img.onerror = fail; img.src = 'terrain.jpg';
+  glc.addEventListener('webglcontextlost', e => { e.preventDefault(); gl = null; glReady = false; invalidate(); });
+}
+function drawTerrain(cx, cy, sc) {
+  gl.viewport(0, 0, glc.width, glc.height);
+  gl.uniform2f(glU.c, cx * dpr, (H - cy) * dpr); gl.uniform1f(glU.r, sc * dpr);
+  gl.uniform2f(glU.rot, -rot[0] * Math.PI / 180, -rot[1] * Math.PI / 180);
+  gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+}
+function syncTopo() { $('topoBtn').setAttribute('aria-pressed', !!set.topo); $('tTopo').checked = !!set.topo; }
+function setTopo(on) { set.topo = on; saveSet(); syncTopo(); if (on) { if (gl === null) initTerrain(); if (!glReady && gl) toast('Loading terrain…', 1500); } invalidate(); }
 
 // ---------- Frame loop: camera flight, spin inertia, reveal animation ----------
 let loopOn = false, needs = false, settleT = 0, lastLow = false;
@@ -162,13 +213,23 @@ function render(now, moving) {
     else if (S.kind === 'name') hl[S.cur.atlas] = COL.accent;
   }
   if (ex && ex.atlas) hl[ex.atlas] = COL.accent;
+  const topo = set.topo && glReady;
+  glc.hidden = !topo; if (topo) drawTerrain(cx, cy, sc);
   const marked = [], centre = [-rot[0], -rot[1]], D = Math.hypot(W, H) / 2, seen = D >= sc ? Math.PI / 2 : Math.asin(D / sc);
   ctx.lineWidth = 0.7; ctx.lineJoin = 'round';
   for (const f of L.feats) {
     if (d3.geoDistance(f._c, centre) > seen + f._r) continue;
     const n = f.properties.name, c = hl[n], fill = c || (set.hard ? '#dccfa6' : LAND[f.properties.c]);
-    ctx.beginPath(); path(f); ctx.fillStyle = fill; ctx.fill();
-    ctx.strokeStyle = set.hard ? fill : 'rgba(58,48,34,.6)'; ctx.stroke();
+    ctx.beginPath(); path(f);
+    if (topo) {                        // cut the land out of the ocean so the terrain shows through
+      ctx.globalCompositeOperation = 'destination-out'; ctx.fillStyle = ctx.strokeStyle = '#000'; ctx.fill(); ctx.stroke();
+      ctx.globalCompositeOperation = 'source-over';
+      if (c) { ctx.globalAlpha = .6; ctx.fillStyle = c; ctx.fill(); ctx.globalAlpha = 1; }
+      if (!set.hard) { ctx.strokeStyle = 'rgba(40,28,16,.7)'; ctx.stroke(); }
+    } else {
+      ctx.fillStyle = fill; ctx.fill();
+      ctx.strokeStyle = set.hard ? fill : 'rgba(58,48,34,.6)'; ctx.stroke();
+    }
     if (c) marked.push(f);
   }
   for (const f of marked) { ctx.beginPath(); path(f); ctx.lineWidth = 1.6; ctx.strokeStyle = '#fff'; ctx.stroke(); }
@@ -267,6 +328,7 @@ function pointerEnd(e) {
 }
 cv.addEventListener('pointerup', pointerEnd); cv.addEventListener('pointercancel', pointerEnd);
 cv.addEventListener('wheel', e => { e.preventDefault(); if (screen !== 'home') setZoom(zoom * Math.exp(-e.deltaY * 0.0015)); }, {passive: false});
+$('topoBtn').onclick = () => setTopo(!set.topo);
 $('zin').onclick = () => fly([-rot[0], -rot[1]], zoom * 1.7, 250);
 $('zout').onclick = () => fly([-rot[0], -rot[1]], zoom / 1.7, 250);
 
@@ -476,16 +538,19 @@ function shareText(d) {
   return `Globe Tap Daily ${d.date}\n${d.total}/500 ${sq}\n${LIVE_URL}`;
 }
 function copyResult(d, btn) {
-  const text = shareText(d), fallback = () => { const o = $('shareOut'); if (!$('sum').hidden) { o.value = text; o.hidden = false; o.focus(); o.select(); } else toast(`${d.total}/500 today`); };
+  const text = shareText(d), fallback = () => { toast(`${d.total}/500 today. Copying is blocked here.`); };
   if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(() => { btn.textContent = 'Copied'; }, fallback); else fallback();
 }
-function setShare(text) {              // wires the Copy and Text buttons on the results card
-  $('shareOut').hidden = true; $('shareBtn').hidden = $('textBtn').hidden = !text; $('shareBtn').textContent = 'Copy';
+function setShare(text) {              // shows an editable text draft and wires the Text and Copy buttons
+  const o = $('shareOut'), sms = /iPhone|iPad|iPod/.test(navigator.userAgent) ? 'sms:&body=' : 'sms:?body=';
+  $('draft').hidden = $('shareBtn').hidden = $('textBtn').hidden = !text; $('shareBtn').textContent = 'Copy';
   if (!text) return;
-  $('textBtn').href = (/iPhone|iPad|iPod/.test(navigator.userAgent) ? 'sms:&body=' : 'sms:?body=') + encodeURIComponent(text);
+  o.value = text;
+  const link = () => { $('textBtn').href = sms + encodeURIComponent(o.value); };
+  o.oninput = link; link();
   $('shareBtn').onclick = () => {
-    const fallback = () => { const o = $('shareOut'); o.value = text; o.hidden = false; o.focus(); o.select(); };
-    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(() => { $('shareBtn').textContent = 'Copied'; }, fallback); else fallback();
+    const fallback = () => { o.focus(); o.select(); toast('Select and copy the draft.'); };
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(o.value).then(() => { $('shareBtn').textContent = 'Copied'; }, fallback); else fallback();
   };
 }
 function boardRows(el, rows) {
@@ -590,10 +655,12 @@ function renderHome() {
   });
   if (document.activeElement !== $('pname')) $('pname').value = set.name || '';
   renderIncoming();
+  syncTopo();
   $('tConfirm').checked = set.confirm; $('tHard').checked = set.hard; $('tTiny').checked = set.tiny; $('tMiles').checked = set.miles;
 }
 for (const [id, key] of [['cats', 'cat'], ['regs', 'region'], ['rnds', 'rounds']])
   $(id).addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; set[key] = key === 'rounds' ? +b.dataset.v : b.dataset.v; saveSet(); renderHome(); });
+$('tTopo').addEventListener('change', e => setTopo(e.target.checked));
 for (const [id, key] of [['tConfirm', 'confirm'], ['tHard', 'hard'], ['tTiny', 'tiny'], ['tMiles', 'miles']])
   $(id).addEventListener('change', e => { set[key] = e.target.checked; saveSet(); renderHome(); invalidate(); });
 $('startBtn').onclick = startPractice;
@@ -698,6 +765,7 @@ addEventListener('keydown', e => {
 new ResizeObserver(resize).observe($('stage'));
 new ResizeObserver(() => { homeH = $('home').getBoundingClientRect().height; invalidate(); }).observe($('home'));
 function boot() {
+  if (set.topo) initTerrain();
   try { const q = new URLSearchParams(location.search).get('c'); if (q) incoming = decodeCh(q); } catch (e) {}
   renderHome();
   fetch('world110.json').then(r => r.json()).then(w => {
