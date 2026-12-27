@@ -1,0 +1,572 @@
+'use strict';
+// Globe Tap Trainer. Data tables live in data.js; map outlines in world110.json (fast) and world50.json (detailed).
+const $ = id => document.getElementById(id);
+const LIVE_URL = 'https://dipkilla.github.io/globe-tap-trainer/';
+const KM = 6371;
+const LAND = ['#ecdcae', '#e3c99a', '#f1d3b8', '#d9d3c1', '#cdbf9f'];
+const COL = {good: '#22b565', warn: '#f59e0b', bad: '#ef4d4d', accent: '#ff8a3d'};
+const VIEW = {AF: [[20, 3], 1.4], AS: [[90, 30], 1.3], EU: [[15, 52], 2.4], NA: [[-98, 40], 1.4], SA: [[-60, -18], 1.5], OC: [[145, -25], 1.6]};
+const CATS = {country: 'Countries', capital: 'Capitals', city: 'Cities', place: 'Landmarks', mix: 'Mix'};
+
+// ---------- Saved state (this browser only) ----------
+const load = (k, d) => { try { const v = JSON.parse(localStorage.getItem(k)); return v == null ? d : v; } catch (e) { return d; } };
+const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
+let hist = load('gtt-hist', {}); if (!hist || typeof hist !== 'object') hist = {};   // key -> [times seen, total points]
+const set = Object.assign({confirm: true, hard: false, miles: false, tiny: true, cat: 'country', region: 'ALL', rounds: 10}, load('gtt-set', {}));
+const saveSet = () => save('gtt-set', set);
+
+// ---------- Study items ----------
+const countries = [], cities = [], places = [], infoByAtlas = {};
+COUNTRY_ROWS.trim().split('\n').forEach(r => {
+  const [atlas, disp, reg, cap, lat, lon, tiny] = r.split('|');
+  const c = {k: 'c:' + atlas, type: 'country', atlas, name: disp || atlas, region: reg, cap, ll: [+lon, +lat], tiny: !!tiny};
+  countries.push(c); infoByAtlas[atlas] = c;
+  if (cap) cities.push({k: 't:' + cap, type: 'city', name: cap, sub: c.name, region: reg, ll: [+lon, +lat], capital: true});
+});
+CITY_ROWS.trim().split('\n').forEach(r => {
+  const [name, country, reg, lat, lon] = r.split('|');
+  cities.push({k: 't:' + name, type: 'city', name, sub: country, region: reg, ll: [+lon, +lat]});
+});
+PLACE_ROWS.trim().split('\n').forEach(r => {
+  const [name, country, reg, lat, lon, fact] = r.split('|');
+  places.push({k: 'l:' + name, type: 'place', name, sub: country, region: reg, ll: [+lon, +lat], fact});
+});
+const avg = it => { const h = hist[it.k]; return h ? h[1] / h[0] : null; };
+
+// ---------- Globe state ----------
+const cv = $('map'), ctx = cv.getContext('2d');
+let W = 0, H = 0, dpr = 1, stars = null, homeH = 0;
+let lo = null, hi = null;                       // light and detailed map layers
+let rot = [20, -15, 0], zoom = 1;
+let flyS = null, inert = null, reveal = null;
+let screen = 'home', S = null, ex = null;
+const ptrs = new Map();
+const proj = d3.geoOrthographic().clipAngle(90).precision(0.5);
+const path = d3.geoPath(proj, ctx);
+const grat = d3.geoGraticule10();
+const reduce = matchMedia('(prefers-reduced-motion:reduce)');
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const wrap = d => ((d + 180) % 360 + 360) % 360 - 180;
+
+function prep(world) {
+  const o = world.objects.countries, feats = topojson.feature(world, o).features, by = {};
+  feats.forEach(f => {                // centre and angular radius, used to skip countries that are off screen
+    by[f.properties.name] = f; f._c = d3.geoCentroid(f); let m = 0;
+    const g = f.geometry;
+    (g.type === 'Polygon' ? [g.coordinates] : g.coordinates).forEach(poly => { const rg = poly[0], st = Math.max(1, rg.length >> 5); for (let i = 0; i < rg.length; i += st) m = Math.max(m, d3.geoDistance(f._c, rg[i])); });
+    f._r = m + 0.03;
+  });
+  return {feats, by};
+}
+const featOf = c => (hi && hi.by[c.atlas]) || (lo && lo.by[c.atlas]) || null;
+function view() {
+  const vh = screen === 'home' ? Math.max(140, H - homeH) : H;
+  return {cx: W / 2, cy: vh / 2, r: Math.max(50, Math.min(W, vh) / 2 - (screen === 'home' ? 20 : 12))};
+}
+function resize() {
+  const r = $('stage').getBoundingClientRect();
+  W = r.width; H = r.height; dpr = Math.min(window.devicePixelRatio || 1, 2);
+  cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
+  stars = document.createElement('canvas'); stars.width = cv.width; stars.height = cv.height;
+  const s = stars.getContext('2d'); let seed = 7;
+  const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  for (let i = 0; i < 170; i++) {
+    s.fillStyle = `rgba(255,255,255,${0.15 + rnd() * 0.6})`;
+    s.beginPath(); s.arc(rnd() * stars.width, rnd() * stars.height, (0.4 + rnd() * 0.9) * dpr, 0, 7); s.fill();
+  }
+  invalidate();
+}
+
+// ---------- Frame loop: camera flight, spin inertia, reveal animation ----------
+let loopOn = false, needs = false, settleT = 0, lastLow = false;
+function invalidate() { needs = true; if (!loopOn) { loopOn = true; requestAnimationFrame(frame); } }
+function frame(now) {
+  clearTimeout(settleT);
+  let active = false;
+  if (flyS) {
+    const f = flyS, t = Math.min(1, (now - f.t0) / f.dur), e = t < .5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+    rot = [f.r0[0] + f.dl * e, f.r0[1] + f.dp * e, 0]; zoom = f.z0 + (f.z1 - f.z0) * e;
+    if (t < 1) active = true; else flyS = null;
+  }
+  if (inert && !ptrs.size) {
+    rot = [rot[0] + inert[0], clamp(rot[1] + inert[1], -90, 90), 0]; inert[0] *= .93; inert[1] *= .93;
+    if (Math.hypot(inert[0], inert[1]) > .03) active = true; else inert = null;
+  }
+  if (screen === 'home' && lo && !ptrs.size && !flyS && !inert && !reduce.matches) { rot = [rot[0] + .06, rot[1], 0]; active = true; }
+  if (reveal && now - reveal.t0 < reveal.dur) active = true;
+  if (needs || active) { render(now, active || ptrs.size > 0); needs = false; }
+  if (active) requestAnimationFrame(frame);
+  else {
+    loopOn = false;
+    if (lastLow) settleT = setTimeout(() => { if (!loopOn && !ptrs.size) render(performance.now(), false); }, 150);
+  }
+}
+function fly(ll, z, dur) {
+  inert = null;
+  const dl = wrap(-ll[0] - rot[0]), dp = -ll[1] - rot[1], z1 = clamp(z || zoom, 1, 14);
+  if (reduce.matches) { rot = [rot[0] + dl, rot[1] + dp, 0]; zoom = z1; flyS = null; }
+  else flyS = {r0: rot.slice(), dl, dp, z0: zoom, z1, t0: performance.now(), dur: dur || 750};
+  invalidate();
+}
+function setZoom(z) { flyS = null; zoom = clamp(z, 1, 14); invalidate(); }
+
+// ---------- Drawing ----------
+const vis = ll => d3.geoDistance(ll, [-rot[0], -rot[1]]) < Math.PI / 2 - 0.03;
+function drawPin(p, color) {
+  ctx.save(); ctx.translate(p[0], p[1]);
+  ctx.beginPath(); ctx.moveTo(0, 0); ctx.bezierCurveTo(-3, -9, -10, -12, -10, -20); ctx.arc(0, -20, 10, Math.PI, 0); ctx.bezierCurveTo(10, -12, 3, -9, 0, 0); ctx.closePath();
+  ctx.shadowColor = 'rgba(0,0,0,.45)'; ctx.shadowBlur = 6; ctx.shadowOffsetY = 2; ctx.fillStyle = color; ctx.fill();
+  ctx.shadowColor = 'transparent'; ctx.lineWidth = 2; ctx.strokeStyle = '#fff'; ctx.stroke();
+  ctx.beginPath(); ctx.arc(0, -20, 3.6, 0, 7); ctx.fillStyle = '#fff'; ctx.fill();
+  ctx.restore();
+}
+function label(p, text, off) {
+  ctx.font = '700 13.5px system-ui,-apple-system,sans-serif';
+  const w = ctx.measureText(text).width + 16, h = 24;
+  let x = clamp(p[0] - w / 2, 6, W - w - 6), y = p[1] + (off == null ? 12 : off);
+  if (y + h > H - 6) y = p[1] - h - 36;
+  ctx.beginPath(); if (ctx.roundRect) ctx.roundRect(x, y, w, h, 12); else ctx.rect(x, y, w, h);
+  ctx.fillStyle = 'rgba(10,16,26,.9)'; ctx.fill();
+  ctx.fillStyle = '#fff'; ctx.textBaseline = 'middle'; ctx.fillText(text, x + 8, y + h / 2 + 0.5);
+}
+function ring(ll, color) {
+  if (!vis(ll)) return;
+  const p = proj(ll);
+  ctx.beginPath(); ctx.arc(p[0], p[1], 13, 0, 7); ctx.lineWidth = 3; ctx.strokeStyle = '#fff'; ctx.stroke();
+  ctx.beginPath(); ctx.arc(p[0], p[1], 13, 0, 7); ctx.lineWidth = 1.6; ctx.strokeStyle = color; ctx.stroke();
+}
+function render(now, moving) {
+  if (!W || !lo) return;
+  const L = (!moving && hi && zoom >= 1.5) ? hi : lo;
+  lastLow = !!hi && L === lo;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, W, H);
+  if (stars) ctx.drawImage(stars, 0, 0, W, H);
+  const {cx, cy, r} = view(), sc = r * zoom;
+  proj.scale(sc).translate([cx, cy]).rotate(rot).precision(L === hi ? 0 : 0.5);
+
+  // atmosphere, ocean, grid
+  let g = ctx.createRadialGradient(cx, cy, sc * 0.97, cx, cy, sc * 1.17);
+  g.addColorStop(0, 'rgba(120,185,255,.42)'); g.addColorStop(1, 'rgba(120,185,255,0)');
+  ctx.beginPath(); ctx.arc(cx, cy, sc * 1.17, 0, 7); ctx.fillStyle = g; ctx.fill();
+  g = ctx.createRadialGradient(cx - sc * .35, cy - sc * .4, sc * .05, cx, cy, sc);
+  g.addColorStop(0, '#2f7cb0'); g.addColorStop(1, '#113758');
+  ctx.beginPath(); ctx.arc(cx, cy, sc, 0, 7); ctx.fillStyle = g; ctx.fill();
+  ctx.beginPath(); path(grat); ctx.lineWidth = 1; ctx.strokeStyle = 'rgba(255,255,255,.07)'; ctx.stroke();
+
+  // land
+  const hl = {};
+  if (S && S.cur && S.cur.type === 'country') {
+    if (S.phase === 'reveal') { hl[S.cur.atlas] = COL.good; if (S.hitName && S.hitName !== S.cur.atlas) hl[S.hitName] = COL.bad; }
+    else if (S.kind === 'name') hl[S.cur.atlas] = COL.accent;
+  }
+  if (ex && ex.atlas) hl[ex.atlas] = COL.accent;
+  const marked = [], centre = [-rot[0], -rot[1]], D = Math.hypot(W, H) / 2, seen = D >= sc ? Math.PI / 2 : Math.asin(D / sc);
+  ctx.lineWidth = 0.7; ctx.lineJoin = 'round';
+  for (const f of L.feats) {
+    if (d3.geoDistance(f._c, centre) > seen + f._r) continue;
+    const n = f.properties.name, c = hl[n], fill = c || (set.hard ? '#dccfa6' : LAND[f.properties.c]);
+    ctx.beginPath(); path(f); ctx.fillStyle = fill; ctx.fill();
+    ctx.strokeStyle = set.hard ? fill : 'rgba(58,48,34,.6)'; ctx.stroke();
+    if (c) marked.push(f);
+  }
+  for (const f of marked) { ctx.beginPath(); path(f); ctx.lineWidth = 1.6; ctx.strokeStyle = '#fff'; ctx.stroke(); }
+
+  // sphere shading
+  g = ctx.createRadialGradient(cx - sc * .3, cy - sc * .35, sc * .15, cx, cy, sc);
+  g.addColorStop(0, 'rgba(255,255,255,.10)'); g.addColorStop(.55, 'rgba(0,0,0,0)'); g.addColorStop(1, 'rgba(2,8,26,.45)');
+  ctx.beginPath(); ctx.arc(cx, cy, sc, 0, 7); ctx.fillStyle = g; ctx.fill();
+
+  if (screen === 'explore') drawExplore();
+  if (S && S.cur) drawRound(now);
+}
+function drawExplore() {
+  for (const c of cities) {
+    if (!vis(c.ll) || (!c.capital && zoom < 1.8)) continue;
+    const p = proj(c.ll);
+    ctx.beginPath(); ctx.arc(p[0], p[1], c.capital ? 3 : 2.4, 0, 7);
+    ctx.fillStyle = c.capital ? '#fff' : '#ffd7a3'; ctx.fill(); ctx.lineWidth = 1; ctx.strokeStyle = 'rgba(10,20,30,.8)'; ctx.stroke();
+  }
+  if (zoom >= 1.3) for (const c of places) {
+    if (!vis(c.ll)) continue;
+    const p = proj(c.ll);
+    ctx.beginPath(); ctx.moveTo(p[0], p[1] - 5); ctx.lineTo(p[0] + 5, p[1]); ctx.lineTo(p[0], p[1] + 5); ctx.lineTo(p[0] - 5, p[1]); ctx.closePath();
+    ctx.fillStyle = COL.accent; ctx.fill(); ctx.lineWidth = 1; ctx.strokeStyle = '#fff'; ctx.stroke();
+  }
+  if (ex && ex.item && vis(ex.item.ll)) {
+    const it = ex.item, p = proj(it.ll);
+    if (it.type === 'country') { if (it.tiny) ring(it.ll, COL.accent); if (it.cap) label(p, it.cap); }
+    else { drawPin(p, COL.accent); label(p, it.name); }
+  }
+}
+function drawRound(now) {
+  const it = S.cur;
+  if (S.phase === 'ask') {
+    if (S.kind === 'name' && it.tiny) ring(it.ll, COL.accent);
+    if (S.tap && vis(S.tap)) drawPin(proj(S.tap), COL.accent);
+    return;
+  }
+  if (S.phase !== 'reveal') return;
+  const p = reveal ? clamp((now - reveal.t0) / reveal.dur, 0, 1) : 1, e = 1 - Math.pow(1 - p, 3);
+  if (S.tap) {
+    const target = S.near || it.ll;
+    if (S.km > 0) {
+      const ip = d3.geoInterpolate(S.tap, target), n = 28, k = Math.max(1, Math.round(n * e)), pts = [];
+      for (let i = 0; i <= k; i++) pts.push(ip(i / n));
+      ctx.beginPath(); path({type: 'LineString', coordinates: pts});
+      ctx.setLineDash([7, 5]); ctx.lineWidth = 2.2; ctx.strokeStyle = 'rgba(255,255,255,.95)'; ctx.stroke(); ctx.setLineDash([]);
+    }
+    if (p < 1 && vis(it.ll)) {
+      const q = proj(it.ll);
+      for (let j = 0; j < 2; j++) { const u = (p + j * .5) % 1; ctx.beginPath(); ctx.arc(q[0], q[1], 8 + u * 34, 0, 7); ctx.lineWidth = 2.5; ctx.strokeStyle = `rgba(34,181,101,${1 - u})`; ctx.stroke(); }
+    }
+    if (vis(S.tap)) drawPin(proj(S.tap), COL.accent);
+  }
+  if (vis(it.ll)) {
+    const q = proj(it.ll);
+    if (it.type === 'country') { if (it.tiny) ring(it.ll, COL.good); label(q, it.name, it.tiny ? 18 : 12); }
+    else { drawPin(q, COL.good); label(q, it.name); }
+  }
+}
+
+// ---------- Pointer input: drag with inertia, pinch, tap ----------
+let moved = 0, pinch = 0, multi = false, downAt = 0, lastMove = 0, vel = [0, 0];
+cv.addEventListener('pointerdown', e => {
+  cv.setPointerCapture(e.pointerId); ptrs.set(e.pointerId, [e.clientX, e.clientY]);
+  flyS = null; inert = null;
+  if (ptrs.size === 1) { moved = 0; multi = false; downAt = performance.now(); vel = [0, 0]; }
+  else { multi = true; const p = [...ptrs.values()]; pinch = Math.hypot(p[0][0] - p[1][0], p[0][1] - p[1][1]); }
+});
+cv.addEventListener('pointermove', e => {
+  const p = ptrs.get(e.pointerId); if (!p) return;
+  const dx = e.clientX - p[0], dy = e.clientY - p[1];
+  ptrs.set(e.pointerId, [e.clientX, e.clientY]);
+  if (ptrs.size === 1) {
+    moved += Math.abs(dx) + Math.abs(dy);
+    if (moved < 6) return;
+    const k = 57.3 / (view().r * zoom);
+    rot = [rot[0] + dx * k, clamp(rot[1] - dy * k, -90, 90), 0];
+    vel = [vel[0] * .5 + dx * k * .5, vel[1] * .5 - dy * k * .5]; lastMove = performance.now();
+    invalidate();
+  } else if (ptrs.size === 2) {
+    const q = [...ptrs.values()], d = Math.hypot(q[0][0] - q[1][0], q[0][1] - q[1][1]);
+    if (pinch > 0 && screen !== 'home') { zoom = clamp(zoom * d / pinch, 1, 14); invalidate(); }
+    pinch = d;
+  }
+});
+function pointerEnd(e) {
+  if (!ptrs.has(e.pointerId)) return;
+  ptrs.delete(e.pointerId);
+  if (e.type === 'pointerup' && !multi) {
+    if (moved < 10 && performance.now() - downAt < 600) { const r = cv.getBoundingClientRect(); tapAt(e.clientX - r.left, e.clientY - r.top); }
+    else if (performance.now() - lastMove < 80 && Math.hypot(vel[0], vel[1]) > .15 && !reduce.matches) inert = vel.slice();
+  }
+  invalidate();
+}
+cv.addEventListener('pointerup', pointerEnd); cv.addEventListener('pointercancel', pointerEnd);
+cv.addEventListener('wheel', e => { e.preventDefault(); if (screen !== 'home') setZoom(zoom * Math.exp(-e.deltaY * 0.0015)); }, {passive: false});
+$('zin').onclick = () => fly([-rot[0], -rot[1]], zoom * 1.7, 250);
+$('zout').onclick = () => fly([-rot[0], -rot[1]], zoom / 1.7, 250);
+
+// ---------- Geometry ----------
+function inBox(ll, b) {
+  if (ll[1] < b[0][1] - .01 || ll[1] > b[1][1] + .01) return false;
+  return b[0][0] <= b[1][0] ? ll[0] >= b[0][0] && ll[0] <= b[1][0] : ll[0] >= b[0][0] || ll[0] <= b[1][0];
+}
+function countryAt(ll) {
+  for (const f of (hi || lo).feats) { const b = f._b || (f._b = d3.geoBounds(f)); if (inBox(ll, b) && d3.geoContains(f, ll)) return f; }
+  return null;
+}
+function nearestOn(f, ll) {            // closest outline point of a country
+  let best = Infinity, pt = null;
+  const g = f.geometry;
+  (g.type === 'Polygon' ? [g.coordinates] : g.coordinates).forEach(poly => poly.forEach(rg => { for (const c of rg) { const d = d3.geoDistance(c, ll); if (d < best) { best = d; pt = c; } } }));
+  return {km: best * KM, pt};
+}
+function fitZoom(c) {                  // zoom that frames a country's main landmass
+  if (c._z) return c._z;
+  const f = featOf(c); if (!f) return 3;
+  let shape = f; const g = f.geometry;
+  if (g.type === 'MultiPolygon') { let ba = -1; for (const p of g.coordinates) { const poly = {type: 'Polygon', coordinates: p}, a = d3.geoArea(poly); if (a > ba) { ba = a; shape = poly; } } }
+  const b = d3.geoBounds(shape); let dx = b[1][0] - b[0][0]; if (dx < 0) dx += 360;
+  const span = Math.max(dx * Math.cos((b[0][1] + b[1][1]) / 2 * Math.PI / 180), b[1][1] - b[0][1], 1);
+  return c._z = clamp(45 / span, 1, 7);
+}
+function compass(from, to) {           // 8-point direction of `to` as seen from `from`
+  const R = Math.PI / 180, p1 = from[1] * R, p2 = to[1] * R, dl = (to[0] - from[0]) * R;
+  const b = Math.atan2(Math.sin(dl) * Math.cos(p2), Math.cos(p1) * Math.sin(p2) - Math.sin(p1) * Math.cos(p2) * Math.cos(dl)) / R;
+  return ['north', 'north-east', 'east', 'south-east', 'south', 'south-west', 'west', 'north-west'][Math.round(((b + 360) % 360) / 45) % 8];
+}
+const scoreFor = km => Math.round(100 * Math.exp(-km / 800));
+function fmt(km) { const v = set.miles ? km * 0.621371 : km, u = set.miles ? 'mi' : 'km'; return v < 10 ? `under 10 ${u}` : Math.round(v).toLocaleString() + ' ' + u; }
+
+// ---------- Picking what to ask ----------
+const today = () => { const d = new Date(), p = n => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`; };
+function countryPool() { return countries.filter(c => c.tiny ? set.tiny && hi && hi.by[c.atlas] : true); }
+function pool(cat, region) {
+  const src = cat === 'country' ? countryPool() : cat === 'capital' ? cities.filter(c => c.capital) : cat === 'city' ? cities : cat === 'place' ? places : countryPool().concat(cities, places);
+  return src.filter(x => region === 'ALL' || x.region === region);
+}
+function pick(items, n) {              // weighted toward unseen and low-scoring items
+  const bag = items.map(it => { const a = avg(it); return {it, w: a == null ? 3 : 1 + (100 - a) / 20}; }), out = [];
+  while (out.length < n && bag.length) {
+    let r = Math.random() * bag.reduce((s, b) => s + b.w, 0), i = 0;
+    while (i < bag.length - 1 && (r -= bag[i].w) > 0) i++;
+    out.push(bag.splice(i, 1)[0].it);
+  }
+  return out;
+}
+function dailyItems() {                // same five for everyone on a given date
+  let h = 2166136261; for (const ch of today()) h = Math.imul(h ^ ch.charCodeAt(0), 16777619);
+  const r = () => { h |= 0; h = h + 0x6D2B79F5 | 0; let t = Math.imul(h ^ h >>> 15, 1 | h); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+  const p = a => a[Math.floor(r() * a.length)];
+  const big = countries.filter(c => !c.tiny), caps = cities.filter(c => c.capital), maj = cities.filter(c => !c.capital);
+  const out = [p(big), p(caps), p(maj), p(places)];
+  let last; do last = p(maj.concat(places)); while (out.includes(last));
+  out.push(last); return out;
+}
+const weakItems = () => countries.concat(cities, places).filter(it => { const a = avg(it); return a != null && a < 75; }).sort((a, b) => avg(a) - avg(b));
+
+// ---------- Screens ----------
+function setScreen(s) {
+  screen = s; document.body.className = s === 'home' ? 'home' : '';
+  $('sum').hidden = true; reveal = null;
+  if (s === 'home') { S = null; ex = null; renderHome(); fly([-rot[0], Math.max(-25, Math.min(25, -rot[1]))], 1, 500); }
+  resize();
+}
+let toastT = 0;
+function toast(msg, ms) { const t = $('toast'); t.textContent = msg; t.classList.remove('off'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.add('off'), ms || 2600); }
+function show(...which) { for (const id of ['idle', 'placed', 'opts', 'res', 'exp']) $(id).hidden = !which.includes(id); }
+
+function startSession(kind, items, label, daily) {
+  if (!items.length) return toast('Nothing to study with those settings yet.');
+  ex = null; S = {kind, queue: items, i: 0, total: 0, log: [], label, daily: !!daily, t0: Date.now()};
+  setScreen('game');
+  if (!load('gtt-seen', 0)) { toast('Drag to spin · pinch to zoom · tap to drop a pin', 4200); save('gtt-seen', 1); }
+  ask();
+}
+function ask() {
+  const it = S.cur = S.queue[S.i];
+  S.phase = 'ask'; S.tap = S.hitName = S.near = null; S.km = 0; S.hint = false; reveal = null;
+  $('round').textContent = `${S.label} · ${S.i + 1} of ${S.queue.length}`;
+  $('score').textContent = `${S.total} pts`;
+  $('bar').firstElementChild.style.width = (S.i / S.queue.length * 100) + '%';
+  if (S.kind === 'name') {
+    $('ask').textContent = 'Which country is this?';
+    const same = countryPool().filter(c => c !== it && c.region === it.region && (it.tiny || !c.tiny));
+    const o = [it, ...pick(same, 3)].sort(() => Math.random() - .5);
+    $('opts').innerHTML = '';
+    o.forEach(c => { const b = document.createElement('button'); b.textContent = c.name; b.onclick = () => answerName(c, b); $('opts').appendChild(b); });
+    show('opts'); fly(it.ll, fitZoom(it));
+  } else {
+    $('ask').innerHTML = 'Tap on <em></em> <small></small>';
+    $('ask').querySelector('em').textContent = it.name;
+    if (it.type === 'city') $('ask').querySelector('small').textContent = it.sub;
+    $('idleText').textContent = it.type === 'country' ? 'Spin the globe and tap the country.' : 'Spin the globe and tap as close as you can.';
+    $('hintBtn').disabled = false; show('idle');
+    const v = VIEW[set.region]; if (S.regionView && v) fly(v[0], v[1]); else fly([-rot[0], -rot[1]], 1);
+  }
+}
+function tapAt(x, y) {
+  const {cx, cy, r} = view();
+  if (screen === 'home' || Math.hypot(x - cx, y - cy) > r * zoom) return;
+  const ll = proj.invert([x, y]); if (!ll || isNaN(ll[0])) return;
+  if (screen === 'explore') return exploreTap(x, y, ll);
+  if (!S || S.phase !== 'ask' || S.kind !== 'tap') return;
+  S.tap = ll;
+  if (set.confirm) { show('placed'); invalidate(); } else lockIn();
+}
+function lockIn() {
+  if (!S || S.phase !== 'ask' || !S.tap) return;
+  const it = S.cur, ll = S.tap; let km;
+  if (it.type === 'country') {
+    const f = featOf(it), hit = countryAt(ll);
+    S.hitName = hit ? hit.properties.name : null;
+    if (S.hitName === it.atlas) km = 0;
+    else { const n = nearestOn(f, ll); km = n.km < 25 ? 0 : n.km; S.near = km ? n.pt : null; }
+  } else { km = d3.geoDistance(ll, it.ll) * KM; if (km < 20) km = 0; }
+  let pts = scoreFor(km); if (S.hint) pts = Math.round(pts * .75);
+  finish(pts, km);
+}
+function answerName(c, btn) {
+  if (S.phase !== 'ask') return;
+  [...$('opts').children].forEach(b => { b.disabled = true; if (b.textContent === S.cur.name) b.classList.add('ok'); });
+  if (c !== S.cur) btn.classList.add('no');
+  finish(c === S.cur ? 100 : 0, 0);
+}
+function finish(pts, km) {
+  const it = S.cur;
+  S.phase = 'reveal'; S.pts = pts; S.km = km; S.total += pts; S.log.push({it, pts, km});
+  const h = hist[it.k] || (hist[it.k] = [0, 0]); h[0]++; h[1] += pts; save('gtt-hist', hist);
+  $('score').textContent = `${S.total} pts`;
+  $('bar').firstElementChild.style.width = ((S.i + 1) / S.queue.length * 100) + '%';
+  const P = $('pts'); P.className = pts >= 75 ? 'g' : pts >= 40 ? 'm' : 'b';
+  const t0 = performance.now();
+  (function count(now) { const t = reduce.matches ? 1 : Math.min(1, (now - t0) / 500); P.textContent = Math.round(pts * t); if (t < 1) requestAnimationFrame(count); })(t0);
+  let title, sub, fact = '';
+  if (S.kind === 'name') {
+    title = pts ? 'Correct' : 'It was ' + it.name;
+    sub = (it.cap ? `Capital: ${it.cap} · ` : '') + REGION[it.region];
+  } else {
+    title = km === 0 ? 'Bullseye' : fmt(km) + ' off';
+    const dir = km > 0 ? `Your pin was ${compass(S.near || it.ll, S.tap)} of it.` : '';
+    if (it.type === 'country') {
+      const other = S.hitName && S.hitName !== it.atlas ? (infoByAtlas[S.hitName] ? infoByAtlas[S.hitName].name : S.hitName) : '';
+      sub = other ? `You tapped ${other}.` : km ? 'You landed in open water.' : it.cap ? `Capital: ${it.cap}` : REGION[it.region];
+      if (km && it.cap) fact = `${it.name}: capital ${it.cap}. ${dir}`;
+    } else if (it.type === 'city') { sub = `${it.name}, ${it.sub}`; fact = dir; }
+    else { sub = it.sub; fact = it.fact + (dir ? ' ' + dir : ''); }
+    if (S.hint) fact = (fact ? fact + ' ' : '') + 'Hint used: 75% of the points.';
+  }
+  $('resT').textContent = title; $('resS').textContent = sub;
+  $('fact').textContent = fact; $('fact').hidden = !fact;
+  $('next').textContent = S.i + 1 < S.queue.length ? 'Next' : 'Results';
+  if (S.kind === 'name') { show('opts', 'res'); invalidate(); return; }
+  show('res');
+  reveal = {t0: performance.now() + (reduce.matches ? -9999 : 350), dur: 1100};
+  const zt = it.type === 'country' ? clamp(fitZoom(it), 1.6, 5) : 4;
+  fly(it.ll, km > 0 ? clamp(42 / (km / 111.19), 1, zt) : zt);
+}
+function nextRound() { if (!S || S.phase !== 'reveal') return; if (++S.i < S.queue.length) ask(); else summary(); }
+$('next').onclick = nextRound;
+$('lockBtn').onclick = lockIn;
+$('hintBtn').onclick = () => {
+  if (!S || S.phase !== 'ask') return;
+  S.hint = true; $('hintBtn').disabled = true;
+  toast(`It's in ${REGION[S.cur.region]}. Points are capped at 75%.`, 3500);
+  const v = VIEW[S.cur.region]; fly(v[0], v[1]);
+};
+
+// ---------- Results ----------
+function shareText(d) {
+  const sq = d.pts.map(p => p >= 90 ? '🟩' : p >= 70 ? '🟨' : p >= 40 ? '🟧' : '🟥').join('');
+  return `Globe Tap Daily ${d.date}\n${d.total}/500 ${sq}\n${LIVE_URL}`;
+}
+function copyResult(d, btn) {
+  const text = shareText(d), fallback = () => { const o = $('shareOut'); if (!$('sum').hidden) { o.value = text; o.hidden = false; o.focus(); o.select(); } else toast(`${d.total}/500 today`); };
+  if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(() => { btn.textContent = 'Copied'; }, fallback); else fallback();
+}
+function summary() {
+  S.phase = 'done';
+  const max = S.queue.length * 100, pct = S.total / max, secs = Math.round((Date.now() - S.t0) / 1000);
+  $('sumTitle').textContent = `${S.label} · ${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`;
+  $('big').innerHTML = `${S.total} <small>/ ${max}</small>`;
+  $('verdict').textContent = pct >= .9 ? 'Sharp. You know these cold.' : pct >= .7 ? 'Solid. A few spots to tighten up.' : pct >= .45 ? 'Getting there. Run the misses again.' : 'Tough round. Try Explore, then come back.';
+  const L = $('list'); L.innerHTML = '';
+  [...S.log].sort((a, b) => a.pts - b.pts).forEach(r => {
+    const li = document.createElement('li'), a = document.createElement('span'), b = document.createElement('span');
+    a.textContent = r.it.name + (r.km ? ` · ${fmt(r.km)} off` : '');
+    b.textContent = r.pts; b.className = r.pts >= 75 ? 'hi' : r.pts < 40 ? 'lo' : '';
+    li.append(a, b); L.appendChild(li);
+  });
+  const miss = S.log.filter(r => r.pts < 75).map(r => r.it), s = S;
+  $('retry').hidden = !miss.length || s.daily; $('retry').onclick = () => startSession(s.kind, miss, 'Retry');
+  $('again').hidden = s.daily; $('shareBtn').hidden = !s.daily; $('shareOut').hidden = true; $('shareBtn').textContent = 'Copy result';
+  if (s.daily) {
+    let d = load('gtt-daily', null);
+    if (!d || d.date !== today()) {
+      d = {date: today(), pts: s.log.map(r => r.pts), total: s.total}; save('gtt-daily', d);
+      const st = load('gtt-streak', {last: '', n: 0}), y = new Date(); y.setDate(y.getDate() - 1);
+      const p = n => String(n).padStart(2, '0'), yest = `${y.getFullYear()}-${p(y.getMonth() + 1)}-${p(y.getDate())}`;
+      save('gtt-streak', {last: today(), n: st.last === yest ? st.n + 1 : 1});
+    }
+    $('shareBtn').onclick = () => copyResult(d, $('shareBtn'));
+  }
+  $('sum').hidden = false;
+}
+$('again').onclick = () => { const s = S; $('sum').hidden = true; if (s.kind === 'name') startName(); else if (s.label === 'Retry' || s.label === 'Weak spots') startSession('tap', pick(s.queue, s.queue.length), s.label); else startPractice(); };
+$('sumHome').onclick = $('homeBtn').onclick = () => setScreen('home');
+
+// ---------- Home ----------
+function startPractice() {
+  const items = pick(pool(set.cat, set.region), set.rounds);
+  startSession('tap', items, CATS[set.cat] + (set.region === 'ALL' ? '' : ' · ' + REGION[set.region]));
+  if (S) { S.regionView = set.region !== 'ALL'; ask(); }
+}
+function startName() { startSession('name', pick(countryPool().filter(c => set.region === 'ALL' || c.region === set.region), set.rounds), 'Name it'); }
+function renderHome() {
+  const d = load('gtt-daily', null), st = load('gtt-streak', {last: '', n: 0}), done = d && d.date === today();
+  $('dailyDate').textContent = 'Daily five · ' + new Date().toLocaleDateString(undefined, {weekday: 'short', month: 'short', day: 'numeric'});
+  $('dailyTitle').textContent = done ? `${d.total} / 500 today` : "Today's five places";
+  $('dailyDesc').textContent = done ? 'New places tomorrow. Send your score to a friend.' : 'The same five for everyone, once a day.';
+  $('dailyBtn').textContent = done ? 'Copy result' : 'Play';
+  $('dailyBtn').onclick = done ? () => copyResult(d, $('dailyBtn')) : () => startSession('tap', dailyItems(), 'Daily', true);
+  const y = new Date(); y.setDate(y.getDate() - 1); const p = n => String(n).padStart(2, '0');
+  const live = st.n && (st.last === today() || st.last === `${y.getFullYear()}-${p(y.getMonth() + 1)}-${p(y.getDate())}`);
+  $('streak').hidden = !live; if (live) $('streak').textContent = `${st.n}-day streak`;
+  for (const [id, key] of [['cats', 'cat'], ['regs', 'region'], ['rnds', 'rounds']])
+    $(id).querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.v) === String(set[key])));
+  const weak = weakItems();
+  $('weakBtn').hidden = !weak.length; $('weakBtn').textContent = `Drill my weak spots (${weak.length})`;
+  $('weakBtn').onclick = () => startSession('tap', weak.slice(0, set.rounds), 'Weak spots');
+  const P = $('prog'); P.innerHTML = '';
+  [['Countries', countryPool()], ['Capitals', cities.filter(c => c.capital)], ['Other cities', cities.filter(c => !c.capital)], ['Landmarks', places]].forEach(([name, items]) => {
+    const got = items.filter(it => { const a = avg(it); return a != null && a >= 75; }).length;
+    const row = document.createElement('div'); row.className = 'prow';
+    row.innerHTML = `<span></span><div class="track"><i style="width:${items.length ? got / items.length * 100 : 0}%"></i></div><span>${got} / ${items.length}</span>`;
+    row.firstChild.textContent = name; P.appendChild(row);
+  });
+  $('tConfirm').checked = set.confirm; $('tHard').checked = set.hard; $('tTiny').checked = set.tiny; $('tMiles').checked = set.miles;
+}
+for (const [id, key] of [['cats', 'cat'], ['regs', 'region'], ['rnds', 'rounds']])
+  $(id).addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; set[key] = key === 'rounds' ? +b.dataset.v : b.dataset.v; saveSet(); renderHome(); });
+for (const [id, key] of [['tConfirm', 'confirm'], ['tHard', 'hard'], ['tTiny', 'tiny'], ['tMiles', 'miles']])
+  $(id).addEventListener('change', e => { set[key] = e.target.checked; saveSet(); renderHome(); invalidate(); });
+$('startBtn').onclick = startPractice;
+$('nameBtn').onclick = startName;
+
+// ---------- Explore ----------
+$('exploreBtn').onclick = () => {
+  S = null; ex = null; setScreen('explore'); show('exp');
+  $('round').textContent = 'Explore'; $('score').textContent = ''; $('bar').firstElementChild.style.width = '0';
+  $('ask').textContent = 'Tap anything'; $('expInfo').textContent = 'Tap a country, a city dot or a landmark diamond. Zoom in for more.';
+  $('search').value = ''; $('results').innerHTML = '';
+};
+function selectItem(it, flyTo) {
+  ex = it.type === 'country' ? {atlas: it.atlas, item: it} : {item: it};
+  $('ask').textContent = it.name;
+  $('expInfo').textContent = it.type === 'country' ? (it.cap ? `Capital: ${it.cap} · ` : '') + REGION[it.region]
+    : it.type === 'city' ? `${it.capital ? 'Capital of' : 'City in'} ${it.sub} · ${REGION[it.region]}` : `${it.sub}. ${it.fact}`;
+  if (flyTo) fly(it.ll, it.type === 'country' ? Math.max(1.5, fitZoom(it)) : Math.max(zoom, 3)); else invalidate();
+}
+function exploreTap(x, y, ll) {
+  let best = 20, near = null;
+  for (const c of cities.concat(zoom >= 1.3 ? places : [])) {
+    if (!vis(c.ll) || (c.type === 'city' && !c.capital && zoom < 1.8)) continue;
+    const p = proj(c.ll), d = Math.hypot(p[0] - x, p[1] - y);
+    if (d < best) { best = d; near = c; }
+  }
+  if (near) return selectItem(near);
+  const f = countryAt(ll);
+  if (f && infoByAtlas[f.properties.name]) return selectItem(infoByAtlas[f.properties.name]);
+  ex = f ? {atlas: f.properties.name} : null;
+  $('ask').textContent = f ? f.properties.name : 'Tap anything';
+  $('expInfo').textContent = f ? 'A territory or area outside the quiz set.' : 'Open water.';
+  invalidate();
+}
+const norm = s => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+$('search').addEventListener('input', e => {
+  const q = norm(e.target.value.trim()), R = $('results'); R.innerHTML = '';
+  if (q.length < 2) return;
+  const all = countries.concat(cities, places).filter(it => it.type !== 'country' || featOf(it));
+  const hits = all.filter(it => norm(it.name).startsWith(q)).concat(all.filter(it => { const n = norm(it.name); return !n.startsWith(q) && n.includes(q); })).slice(0, 6);
+  hits.forEach(it => { const b = document.createElement('button'); b.textContent = it.name; b.onclick = () => { selectItem(it, true); R.innerHTML = ''; $('search').blur(); }; R.appendChild(b); });
+});
+
+// ---------- Boot ----------
+addEventListener('keydown', e => {
+  if (e.key !== 'Enter' || e.target === $('search')) return;
+  if (S && S.phase === 'reveal' && $('sum').hidden) nextRound(); else if (S && S.phase === 'ask' && S.tap) lockIn();
+});
+new ResizeObserver(resize).observe($('stage'));
+new ResizeObserver(() => { homeH = $('home').getBoundingClientRect().height; invalidate(); }).observe($('home'));
+function boot() {
+  renderHome();
+  fetch('world110.json').then(r => r.json()).then(w => {
+    lo = prep(w); $('loading').hidden = true; resize();
+    return fetch('world50.json').then(r => r.json()).then(w2 => { hi = prep(w2); renderHome(); invalidate(); });
+  }).catch(() => { if (!lo) $('loading').textContent = 'The map could not load. Try reopening the page.'; });
+}
+const hot = window.claude && window.claude.hot;
+if (hot && hot.snapshot) hot.snapshot(() => ({}));
+if (hot && hot.ready) hot.ready(boot); else boot();
