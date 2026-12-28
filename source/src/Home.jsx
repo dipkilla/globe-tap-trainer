@@ -1,6 +1,6 @@
 // Home tabs: Play, Friends and Progress. Each tab leads with its one primary action.
 import React, { Suspense, lazy, useState } from 'react';
-import { Flag, Landmark, Building2, MountainSnow, Shuffle, ChevronRight, Crosshair, CircleHelp, MessageSquare, Users, Sparkles, Flame, Hand, MapPin, Target, Copy, Send, Globe, ScrollText, Hourglass, BookOpen } from 'lucide-react';
+import { Flag, Landmark, Building2, MountainSnow, Shuffle, ChevronRight, Crosshair, CircleHelp, MessageSquare, Users, Sparkles, Flame, Hand, MapPin, Target, Copy, Send, Globe, ScrollText, Hourglass, BookOpen, Map as MapIcon, MapPinned, Radar, Route, Share2, Star } from 'lucide-react';
 import { Button, Card, Eyebrow, Board } from './ui.jsx';
 import * as G from './game.js';
 
@@ -9,6 +9,8 @@ const Chart = lazy(() => import('./ProgressChart.jsx'));
 const CATS = [
   { v: 'country', label: 'Countries', Icon: Flag, tint: 'bg-sky-400/15 text-sky-300' },
   { v: 'capital', label: 'Capitals', Icon: Landmark, tint: 'bg-violet-400/15 text-violet-300' },
+  { v: 'state', label: 'States', Icon: MapIcon, tint: 'bg-teal-400/15 text-teal-300' },
+  { v: 'scap', label: 'State capitals', Icon: Star, tint: 'bg-fuchsia-400/15 text-fuchsia-300' },
   { v: 'city', label: 'Cities', Icon: Building2, tint: 'bg-amber-400/15 text-amber-300' },
   { v: 'place', label: 'Landmarks', Icon: MountainSnow, tint: 'bg-emerald-400/15 text-emerald-300' },
   { v: 'mix', label: 'Mix', Icon: Shuffle, tint: 'bg-rose-400/15 text-rose-300' },
@@ -75,16 +77,25 @@ function PracticePicker() {
           <button key={v} data-v={v} aria-pressed={s.cat === v} onClick={() => G.setSetting('cat', v)}
             className={`flex-none w-[88px] h-[88px] rounded-2xl flex flex-col items-center justify-center gap-2 border transition ${s.cat === v ? 'bg-accent/10 border-accent' : 'bg-ink/5 border-ink/5'}`}>
             <span className={`w-10 h-10 rounded-xl grid place-items-center ${tint}`}><Icon size={20} /></span>
-            <span className={`text-cap tracking-normal font-bold ${s.cat === v ? 'text-ink' : 'text-ink/60'}`}>{label}</span>
+            <span className={`text-cap tracking-normal font-bold text-center leading-tight ${s.cat === v ? 'text-ink' : 'text-ink/60'}`}>{label}</span>
           </button>
         ))}
       </div>
-      <div id="regs" className="mt-3 flex gap-2 overflow-x-auto no-scrollbar -mx-4 px-4" role="group" aria-label="Region">
-        {REGIONS.map(([v, label]) => (
-          <button key={v} data-v={v} aria-pressed={s.region === v} onClick={() => G.setSetting('region', v)}
-            className={`flex-none min-h-[44px] px-4 rounded-full border text-body font-bold transition ${s.region === v ? 'bg-ink text-base border-ink' : 'bg-transparent text-ink/60 border-ink/10'}`}>{label}</button>
-        ))}
-      </div>
+      {G.isStateCat(s.cat) ? (
+        <div id="ccs" className="mt-3 flex gap-2 overflow-x-auto no-scrollbar -mx-4 px-4" role="group" aria-label="Country">
+          {Object.entries(G.COUNTRY_SETS).map(([v, label]) => (
+            <button key={v} data-v={v} aria-pressed={s.cc === v} onClick={() => G.setSetting('cc', v)}
+              className={`flex-none min-h-[44px] px-4 rounded-full border text-body font-bold transition ${s.cc === v ? 'bg-ink text-base border-ink' : 'bg-transparent text-ink/60 border-ink/10'}`}>{label}</button>
+          ))}
+        </div>
+      ) : (
+        <div id="regs" className="mt-3 flex gap-2 overflow-x-auto no-scrollbar -mx-4 px-4" role="group" aria-label="Region">
+          {REGIONS.map(([v, label]) => (
+            <button key={v} data-v={v} aria-pressed={s.region === v} onClick={() => G.setSetting('region', v)}
+              className={`flex-none min-h-[44px] px-4 rounded-full border text-body font-bold transition ${s.region === v ? 'bg-ink text-base border-ink' : 'bg-transparent text-ink/60 border-ink/10'}`}>{label}</button>
+          ))}
+        </div>
+      )}
       <div id="rnds" className="mt-3 grid grid-cols-3 gap-1 p-1 rounded-2xl bg-ink/5" role="group" aria-label="Rounds">
         {[5, 10, 20].map(n => (
           <button key={n} data-v={n} aria-pressed={s.rounds === n} onClick={() => G.setSetting('rounds', n)}
@@ -106,6 +117,7 @@ function Row({ id, Icon, title, note, onClick }) {
 }
 
 function PlayTab({ h, openLib }) {
+  const st = G.isStateCat(G.set.cat);
   return (
     <>
       <div className="space-y-4 pb-4">
@@ -122,6 +134,18 @@ function PlayTab({ h, openLib }) {
           <Eyebrow className="mb-2">Practice</Eyebrow>
           <PracticePicker />
         </div>
+        <div className="divide-y divide-ink/5">
+          <Row id="nameBtn" Icon={CircleHelp} title={st ? `Name the ${G.UNIT[G.set.cc]}` : 'Name the country'} note={st ? `One lights up in ${G.COUNTRY_SETS[G.set.cc]}. Pick its name.` : 'A country lights up. Pick its name.'} onClick={() => G.startName()} />
+          <Row id="capBtn" Icon={Landmark} title="Name the capital" note={st ? `Match each ${G.UNIT[G.set.cc]} in ${G.COUNTRY_SETS[G.set.cc]} to its capital.` : 'Match each country to its capital.'} onClick={() => G.startName('capital')} />
+          {h.weakCount > 0 && <Row id="weakBtn" Icon={Crosshair} title={`Drill my weak spots (${h.weakCount})`} note="Only the places you keep missing." onClick={G.startWeak} />}
+        </div>
+        <div>
+          <Eyebrow className="mb-1">Globe games</Eyebrow>
+          <div className="divide-y divide-ink/5">
+            <Row id="mysBtn" Icon={Radar} title="Mystery country" note={h.mini.mystery ? `Today's found in ${h.mini.mystery}. Tap for another.` : "Guess by tapping. Each guess shows how warm you are."} onClick={() => G.startMystery()} />
+            <Row id="runBtn" Icon={Route} title="Border run" note={h.mini.run ? `Today's done in ${h.mini.run} taps. Tap for another.` : 'Get from one country to another, border by border.'} onClick={() => G.startRun()} />
+          </div>
+        </div>
         <div>
           <Eyebrow className="mb-1">History, honestly</Eyebrow>
           <div className="divide-y divide-ink/5">
@@ -129,10 +153,6 @@ function PlayTab({ h, openLib }) {
             <Row id="firstBtn" Icon={Hourglass} title="Which came first?" note="Two events. One was earlier. Probably." onClick={G.startFirst} />
             <Row id="libBtn" Icon={BookOpen} title="Story library" note={`${h.stories.got} of ${h.stories.total} full stories unlocked.`} onClick={openLib} />
           </div>
-        </div>
-        <div className="divide-y divide-ink/5">
-          <Row id="nameBtn" Icon={CircleHelp} title="Name the country" note="A country lights up. Pick its name." onClick={G.startName} />
-          {h.weakCount > 0 && <Row id="weakBtn" Icon={Crosshair} title={`Drill my weak spots (${h.weakCount})`} note="Only the places you keep missing." onClick={G.startWeak} />}
         </div>
       </div>
       <div className="sticky bottom-0 -mx-4 px-4 pt-6 pb-4 bg-gradient-to-t from-surface via-surface to-transparent">
@@ -143,7 +163,9 @@ function PlayTab({ h, openLib }) {
 }
 
 function FriendsTab({ h, openPP, goPlay }) {
-  const s = G.set, summary = `${G.CATS[s.cat]} · ${s.region === 'ALL' ? 'World' : G.REGION[s.region]} · ${s.rounds} rounds`;
+  const s = G.set, summary = `${G.CATS[s.cat]} · ${G.isStateCat(s.cat) ? G.COUNTRY_SETS[s.cc] : s.region === 'ALL' ? 'World' : G.REGION[s.region]} · ${s.rounds} rounds`;
+  const canShare = typeof navigator !== 'undefined' && !!navigator.share;
+  const shareInvite = () => navigator.share({ text: h.invite.text }).then(G.challengeSent, () => {});
   return (
     <div className="space-y-4 pb-6">
       <Challenge c={h.incoming} />
@@ -160,7 +182,15 @@ function FriendsTab({ h, openPP, goPlay }) {
         <button onClick={goPlay} className="mt-4 w-full min-h-[44px] flex items-center justify-between rounded-2xl bg-ink/5 px-4 text-body"><span className="text-ink/80">{summary}</span><span className="text-accent font-bold">Change</span></button>
         <input id="pname" type="text" maxLength={14} autoComplete="off" placeholder="Your name (optional)" aria-label="Your name" defaultValue={s.name || ''} onChange={e => G.setSetting('name', e.target.value)}
           className="mt-2 w-full min-h-[48px] rounded-2xl bg-ink/5 border border-ink/10 px-4 text-body text-ink placeholder:text-ink/40 outline-none focus:border-accent" />
-        <Button as="a" id="chBtn" href={h.chHref} onClick={G.challengeSent} className="mt-4 w-full"><Send size={18} />Challenge by text</Button>
+        <Eyebrow className="mt-4 mb-2">Message style</Eyebrow>
+        <div id="tones" className="grid grid-cols-3 gap-1 p-1 rounded-2xl bg-ink/5" role="group" aria-label="Message style">
+          {Object.entries(G.TONES).map(([v, label]) => (
+            <button key={v} data-v={v} aria-pressed={s.tone === v} onClick={() => G.setSetting('tone', v)} className={`min-h-[44px] rounded-xl text-body font-bold transition ${s.tone === v ? 'bg-raised text-ink shadow-card' : 'text-ink/60'}`}>{label}</button>
+          ))}
+        </div>
+        <div id="invitePreview" className="mt-2 rounded-2xl bg-ink/5 px-4 py-3 text-body text-ink/80 break-words">{h.invite.text.replace(/https:\/\/\S+$/, '').trim()} <span className="text-accent">link</span></div>
+        <Button as="a" id="chBtn" href={h.invite.href} onClick={G.challengeSent} className="mt-4 w-full"><Send size={18} />Challenge by text</Button>
+        {canShare && <Button kind="quiet" id="shareInvite" className="mt-2 w-full" onClick={shareInvite}><Share2 size={18} />Send another way</Button>}
       </Card>
       <Card>
         <div className="flex items-center gap-3">

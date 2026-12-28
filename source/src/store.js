@@ -8,7 +8,7 @@ export const ui = {
   sheet: ['idle'], idleText: '', hintDisabled: false, hintHidden: false,
   passTo: '', mres: null, opts: [], res: null,
   exp: {title: '', info: '', query: '', results: [], suggested: true},
-  summary: null, story: null, toast: {msg: '', on: false},
+  summary: null, story: null, mini: null, landing: null, toast: {msg: '', on: false},
 };
 let version = 0;
 const subs = new Set();

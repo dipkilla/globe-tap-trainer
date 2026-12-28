@@ -1,6 +1,6 @@
 // In-game pieces: the prompt bar, the bottom sheet for each round state, results, and the setup sheets.
 import React, { useEffect, useState } from 'react';
-import { X, Lightbulb, Copy, Send, Trophy, Search, Home as HomeIcon, RotateCcw, BookOpen, ChevronRight, Lock } from 'lucide-react';
+import { X, Lightbulb, Copy, Send, Trophy, Search, Home as HomeIcon, RotateCcw, BookOpen, ChevronRight, Lock, Share2, Undo2, Flag, Swords } from 'lucide-react';
 import { Button, Eyebrow, Modal, Confetti, CountUp, Board, Toggle } from './ui.jsx';
 import * as G from './game.js';
 
@@ -90,6 +90,17 @@ export function GameSheet({ ui }) {
           <Button id="mnext" className="flex-none" onClick={G.nextRound}>{ui.mres.next}</Button>
         </div>
       )}
+      {on('mini') && ui.mini && (
+        <div id="mini" className="space-y-3">
+          <div><div id="miniT" className="text-title font-bold">{ui.mini.title}</div><div id="miniN" className="text-body text-ink/60">{ui.mini.note}</div></div>
+          <div className="flex gap-2">
+            {ui.mini.kind === 'mystery'
+              ? <Button kind="secondary" id="miniHint" className="flex-1" disabled={ui.mini.hintUsed} onClick={G.miniHint}><Lightbulb size={18} />Hint</Button>
+              : <Button kind="secondary" id="miniUndo" className="flex-1" disabled={!ui.mini.canUndo} onClick={G.miniUndo}><Undo2 size={18} />Undo</Button>}
+            <Button kind="quiet" id="miniGiveUp" className="flex-1" onClick={G.miniGiveUp}><Flag size={18} />Give up</Button>
+          </div>
+        </div>
+      )}
       {on('opts') && (
         <div id="opts" className={`grid gap-2 ${ui.optsWide ? 'grid-cols-1' : 'grid-cols-2'}`}>
           {ui.opts.map((o, i) => (
@@ -155,6 +166,7 @@ function Draft({ text }) {
     actions: (
       <>
         <Button kind="quiet" id="shareBtn" className="flex-1" onClick={copy}><Copy size={18} />{copied ? 'Copied' : 'Copy'}</Button>
+        {typeof navigator !== 'undefined' && navigator.share && <Button kind="quiet" id="shareAny" className="flex-none" aria-label="Share another way" onClick={() => navigator.share({ text: val }).catch(() => {})}><Share2 size={18} /></Button>}
         <Button as="a" id="textBtn" className="flex-1" href={G.SMS + encodeURIComponent(val)}><Send size={18} />Text it</Button>
       </>
     ),
@@ -170,6 +182,7 @@ export function Summary({ s }) {
         {s.canRetry && <Button kind="secondary" id="retry" className="flex-1" onClick={G.retryMisses}><RotateCcw size={18} />Retry misses</Button>}
         {s.canAgain && <Button id="again" kind={s.share ? 'secondary' : 'primary'} className="flex-1" onClick={G.again}>{s.againLabel}</Button>}
         {s.share && draft.actions}
+        {s.rematchHref && <Button as="a" kind="secondary" id="rematchBtn" className="w-full" href={s.rematchHref} onClick={G.challengeSent}><Swords size={18} />Text a rematch with new places</Button>}
       </>
     }>
       <div className="relative text-center">
@@ -222,6 +235,22 @@ export function Library({ close }) {
           </button>
         ))}
         {locked > 0 && <div className="flex items-center gap-3 py-4 text-body text-ink/40"><Lock size={18} /><span><span className="num">{locked}</span> more to find</span></div>}
+      </div>
+    </Modal>
+  );
+}
+
+// Shown when someone opens a challenge link: one clear thing to do.
+export function Landing({ l }) {
+  return (
+    <Modal id="landing" label="Challenge" footer={<><Button kind="quiet" id="landLater" className="flex-none" onClick={G.dismissLanding}>Later</Button><Button id="landPlay" className="flex-1" onClick={G.acceptChallenge}>Play the challenge</Button></>}>
+      <div className="text-center py-2">
+        <div className="mx-auto w-16 h-16 rounded-3xl bg-accent/15 text-accent grid place-items-center animate-pop"><Swords size={32} /></div>
+        <Eyebrow className="mt-4 !text-accent">Carty G challenge</Eyebrow>
+        <div id="landT" className="mt-1 text-display font-bold">{l.by ? `${l.by} challenged you` : "You've been challenged"}</div>
+        <div className="mt-2 text-body text-ink/80">{l.label} · {l.n} rounds · the same places for both of you</div>
+        {l.beat != null && <div className="mt-4 inline-flex items-baseline gap-2 rounded-2xl bg-ink/5 px-4 py-3"><span className="text-body text-ink/60">Score to beat</span><span className="text-title font-bold num">{l.beat}</span><span className="text-cap tracking-normal text-ink/60 num">/ {l.max}</span></div>}
+        <div className="mt-4 text-body text-ink/60">Spin the globe, drop a pin as close as you can, and text your score back.</div>
       </div>
     </Modal>
   );

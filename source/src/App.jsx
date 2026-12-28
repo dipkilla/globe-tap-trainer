@@ -4,7 +4,7 @@ import { Settings as Gear, Target, Users, Compass, ChartColumn, Mountain, Plus, 
 import { useUI } from './store.js';
 import * as G from './game.js';
 import Home, { Streak } from './Home.jsx';
-import { Hud, GameSheet, ExploreSheet, Summary, PassPlaySetup, Settings, Story, Library } from './Game.jsx';
+import { Hud, GameSheet, ExploreSheet, Summary, PassPlaySetup, Settings, Story, Library, Landing } from './Game.jsx';
 import { Eyebrow } from './ui.jsx';
 
 const TABS = [['play', 'Play', Target], ['friends', 'Friends', Users], ['explore', 'Explore', Compass], ['progress', 'Progress', ChartColumn]];
@@ -67,6 +67,7 @@ export default function App() {
       {settings && <Settings close={() => setSettings(false)} />}
       {lib && <Library close={() => setLib(false)} />}
       {ui.story && <Story s={ui.story} />}
+      {ui.landing && home && <Landing l={ui.landing} />}
     </div>
   );
 }

@@ -7,23 +7,30 @@ import { ui, emit } from './store.js';
 import world110Url from './assets/world110.json?url';
 import world50Url from './assets/world50.json?url';
 import world10Url from './assets/world10.json?url';
+import statesUrl from './assets/states.json?url';
 import earthUrl from './assets/earth.jpg';
 import reliefUrl from './assets/relief.jpg';
 // Carty G (Cartography & Geography). Data tables live in data.js; map outlines in world110.json (fast) and world50.json (detailed).
 const LIVE_URL = 'https://dipkilla.github.io/globe-tap-trainer/';
 const KM = 6371;
-const VERSION = '14';
+const VERSION = '15';
 const LAND = ['#ecdcae', '#e3c99a', '#f1d3b8', '#d9d3c1', '#cdbf9f'];
 const COL = {good: '#22b565', warn: '#f59e0b', bad: '#ef4d4d', accent: '#ff8a3d'};
 const VIEW = {AF: [[20, 3], 1.4], AS: [[90, 30], 1.3], EU: [[15, 52], 2.4], NA: [[-98, 40], 1.4], SA: [[-60, -18], 1.5], OC: [[145, -25], 1.6]};
 const SIDE = ['#ff8a3d', '#38bdf8', '#c084fc', '#facc15'];
-const CATS = {country: 'Countries', capital: 'Capitals', city: 'Cities', place: 'Landmarks', mix: 'Mix'};
+const CATS = {country: 'Countries', capital: 'Capitals', state: 'States', scap: 'State capitals', city: 'Cities', place: 'Landmarks', mix: 'Mix'};
+const COUNTRY_SETS = {US: 'United States', CA: 'Canada', MX: 'Mexico', BR: 'Brazil', AR: 'Argentina', AU: 'Australia', IN: 'India', CN: 'China', JP: 'Japan', DE: 'Germany'};
+const UNIT = {US: 'state', CA: 'province', MX: 'state', BR: 'state', AR: 'province', AU: 'state', IN: 'state', CN: 'province', JP: 'prefecture', DE: 'state'};
+const CC_VIEW = {US: [[-97, 38.5], 3.4], CA: [[-96, 60], 2.4], MX: [[-102, 23.5], 4.4], BR: [[-53, -14], 2.7], AR: [[-64, -38], 2.6], AU: [[134, -27], 2.9], IN: [[80, 22], 3.6], CN: [[104, 35.5], 2.6], JP: [[137.5, 37], 4.2], DE: [[10.4, 51.2], 8.5]};
+// km at which a pin scores zero in a states session: smaller countries are judged on a tighter scale
+const CC_SCALE = {US: 1500, CA: 1800, MX: 900, BR: 1300, AR: 1100, AU: 1400, IN: 1000, CN: 1500, JP: 600, DE: 350};
+const isStateCat = c => c === 'state' || c === 'scap';
 
 // ---------- Saved state (this browser only) ----------
 const load = (k, d) => { try { const v = JSON.parse(localStorage.getItem(k)); return v == null ? d : v; } catch (e) { return d; } };
 const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
 let hist = load('gtt-hist', {}); if (!hist || typeof hist !== 'object') hist = {};   // key -> [times seen, total points]
-const set = Object.assign({topo: true, confirm: true, hard: false, miles: false, tiny: true, cat: 'country', region: 'ALL', rounds: 10}, load('gtt-set', {}));
+const set = Object.assign({topo: true, confirm: true, hard: false, miles: false, tiny: true, cat: 'country', region: 'ALL', cc: 'US', tone: 'friendly', rounds: 10}, load('gtt-set', {}));
 const saveSet = () => save('gtt-set', set);
 
 // ---------- Study items ----------
@@ -336,6 +343,12 @@ function render(now, moving) {
     if (S.phase === 'reveal') { hl[S.cur.atlas] = COL.good; if (S.hitName && S.hitName !== S.cur.atlas) hl[S.hitName] = COL.bad; }
     else if (S.kind === 'name') hl[S.cur.atlas] = COL.accent;
   }
+  if (S && S.kind === 'mystery') for (const g of S.guesses) hl[g.c.atlas] = g.color;
+  if (S && S.kind === 'run') {
+    hl[S.cur.atlas] = S.phase === 'reveal' && S.chain.includes(S.cur) ? COL.good : COL.accent;
+    S.chain.forEach((c, i) => { if (c !== S.cur) hl[c.atlas] = i === 0 ? '#38bdf8' : '#8fd6f7'; });
+    if (S.path) S.path.forEach(a => { hl[a] = COL.good; });
+  }
   if (ex && ex.atlas) hl[ex.atlas] = COL.accent;
   const topo = set.topo && glReady;
   glc.hidden = !topo; if (topo) { if (!moving) planDetail(sc); drawTerrain(cx, cy, sc); }
@@ -366,6 +379,7 @@ function render(now, moving) {
     if (c) marked.push(f);
   }
   for (const f of marked) { ctx.beginPath(); path(f); ctx.lineWidth = 1.8; ctx.strokeStyle = '#fff'; ctx.stroke(); }
+  if (S && S.cc && st && screen === 'game') drawStates(S.cc, topo, edge);
 
   // sphere shading
   g = ctx.createRadialGradient(cx - sc * .3, cy - sc * .35, sc * .15, cx, cy, sc);
@@ -429,6 +443,7 @@ function drawRound(now) {
   const it = S.cur;
   if (S.phase === 'ask') {
     if (S.kind === 'name' && it.tiny) ring(it.ll, COL.accent);
+    if (S.kind === 'run') for (const c of [S.from, it]) if (vis(c.ll)) label(proj(c.ll), (c === it ? 'Goal: ' : 'Start: ') + c.name);
     if (S.tap && vis(S.tap)) drawPin(proj(S.tap), S.sides ? S.sides[S.turn].color : COL.accent);
     return;
   }
@@ -449,9 +464,10 @@ function drawRound(now) {
     }
     if (vis(T.ll)) drawPin(proj(T.ll), T.color);
   }
-  if (vis(it.ll)) {
-    const q = proj(it.ll);
-    if (it.type === 'country') { if (it.tiny) ring(it.ll, COL.good); label(q, it.name, it.tiny ? 18 : 12); }
+  const at = it.type === 'state' && it._lab ? it._lab : it.ll;
+  if (vis(at)) {
+    const q = proj(at);
+    if (it.type === 'country' || it.type === 'state') { if (it.tiny) ring(it.ll, COL.good); label(q, it.name, it.tiny ? 18 : 12); }
     else { drawPin(q, COL.good); label(q, it.name); }
   }
 }
@@ -512,13 +528,13 @@ function nearestOn(f, ll) {            // closest outline point of a country
 }
 function fitZoom(c) {                  // zoom that frames a country's main landmass
   if (c._z) return c._z;
-  const f = featOf(c); if (!f) return 3;
+  const f = c.f || featOf(c); if (!f) return 3;
   let shape = f; const g = f.geometry;
   if (g.type === 'MultiPolygon') { let ba = -1; for (const p of g.coordinates) { const poly = {type: 'Polygon', coordinates: p}, a = d3.geoArea(poly); if (a > ba) { ba = a; shape = poly; } } }
   const b = d3.geoBounds(shape); let dx = b[1][0] - b[0][0]; if (dx < 0) dx += 360;
   const span = Math.max(dx * Math.cos((b[0][1] + b[1][1]) / 2 * Math.PI / 180), b[1][1] - b[0][1], 1);
   c._span = span; c._lab = d3.geoCentroid(shape);
-  return c._z = clamp(45 / span, 1, 7);
+  return c._z = clamp(45 / span, 1, c.f ? 14 : 7);
 }
 function compass(from, to) {           // 8-point direction of `to` as seen from `from`
   const R = Math.PI / 180, p1 = from[1] * R, p2 = to[1] * R, dl = (to[0] - from[0]) * R;
@@ -526,13 +542,14 @@ function compass(from, to) {           // 8-point direction of `to` as seen from
   return ['north', 'north-east', 'east', 'south-east', 'south', 'south-west', 'west', 'north-west'][Math.round(((b + 360) % 360) / 45) % 8];
 }
 const FULL_MISS = 5000;                // km at which a pin scores zero
-const scoreFor = km => Math.round(100 * Math.max(0, 1 - km / FULL_MISS));   // even drop-off: every 50 km costs one point
+const scoreFor = (km, scale) => Math.round(100 * Math.max(0, 1 - km / (scale || FULL_MISS)));   // even drop-off: every 50 km costs one point
 function fmt(km) { const v = set.miles ? km * 0.621371 : km, u = set.miles ? 'mi' : 'km'; return v < 10 ? `under 10 ${u}` : Math.round(v).toLocaleString() + ' ' + u; }
 
 // ---------- Picking what to ask ----------
 const today = () => { const d = new Date(), p = n => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`; };
 function countryPool() { return countries.filter(c => c.tiny ? set.tiny && hi && hi.by[c.atlas] : true); }
 function pool(cat, region) {
+  if (isStateCat(cat)) return st && st[region] ? (cat === 'state' ? st[region].states : st[region].caps) : [];
   const src = cat === 'country' ? countryPool() : cat === 'capital' ? cities.filter(c => c.capital) : cat === 'city' ? cities : cat === 'place' ? places : countryPool().concat(cities, places);
   return src.filter(x => region === 'ALL' || x.region === region);
 }
@@ -559,17 +576,35 @@ const weakItems = () => countries.concat(cities, places).filter(it => { const a 
 // ---------- Challenge links ----------
 let incoming = null;
 const cleanName = s => String(s).replace(/[~:|.]/g, ' ').trim().slice(0, 14);
-const catLabel = (cat, reg) => CATS[cat] + (reg === 'ALL' ? '' : ' · ' + REGION[reg]);
-function encodeCh(c) { return ['1', c.seed.toString(36), c.cat, c.reg, c.n].join('.') + c.board.map(b => '~' + b.name + ':' + b.pts.join('-')).join(''); }
+const catLabel = (cat, reg) => CATS[cat] + (reg === 'ALL' ? '' : ' · ' + (isStateCat(cat) ? COUNTRY_SETS[reg] : REGION[reg]));
+// Link format 2: 2.<seed>.<category>.<region or country>.<rounds> then ~<name>.<total> per player. Only characters that need no escaping.
+function encodeCh(c) { return ['2', c.seed.toString(36), c.cat, c.reg, c.n].join('.') + c.board.map(b => '~' + b.name + '.' + b.total.toString(36)).join(''); }
 function decodeCh(str) {
   try {
     const [head, ...rest] = str.split('~'), [v, seed, cat, reg, n] = head.split('.'), N = +n, sd = parseInt(seed, 36);
-    if (v !== '1' || !CATS[cat] || !(reg === 'ALL' || REGION[reg]) || !(N >= 1 && N <= 20) || !(sd >= 0)) return null;
+    const regOk = isStateCat(cat) ? !!COUNTRY_SETS[reg] : (reg === 'ALL' || !!REGION[reg]);
+    if ((v !== '1' && v !== '2') || !CATS[cat] || !regOk || !(N >= 1 && N <= 20) || !(sd >= 0)) return null;
     return {seed: sd, cat, reg, n: N, board: rest.slice(0, 12).map(r => {
-      const [name, p] = r.split(':'), pts = (p || '').split('-').map(Number).filter(x => x >= 0 && x <= 100).slice(0, N);
-      return {name: cleanName(name) || 'Player', pts, total: pts.reduce((a, b) => a + b, 0)};
+      if (v === '1') {                 // older links listed every round's points
+        const [name, p] = r.split(':'), pts = (p || '').split('-').map(Number).filter(x => x >= 0 && x <= 100).slice(0, N);
+        return {name: cleanName(name) || 'Player', pts, total: pts.reduce((a, b) => a + b, 0)};
+      }
+      const i = r.lastIndexOf('.'), total = clamp(parseInt(r.slice(i + 1), 36) || 0, 0, N * 100);
+      return {name: cleanName(r.slice(0, i)) || 'Player', pts: [], total};
     })};
   } catch (e) { return null; }
+}
+const newSeed = () => Math.floor(Math.random() * 1679616);
+const TONES = {friendly: 'Friendly', trash: 'Trash talk', cynical: 'Cynical'};
+function inviteText(label, n, link) {
+  return set.tone === 'trash' ? `I'm about to embarrass you at geography. ${label}, ${n} rounds, same places for both of us: ${link}`
+    : set.tone === 'cynical' ? `A geography quiz neither of us will ace. ${label}, ${n} rounds, same places. Lower your expectations and play here: ${link}`
+    : `Carty G challenge: ${label}, ${n} rounds. Same places for both of us. Play here: ${link}`;
+}
+function scoreText(total, max, label, n, link, mine) {
+  return set.tone === 'trash' ? `${total}/${max} on Carty G (${label}). Your turn. Try not to pin Australia in the Atlantic: ${link}`
+    : set.tone === 'cynical' ? `${total}/${max} on Carty G (${label}). Not great, and still probably better than you. Same ${n} places: ${link}`
+    : `I scored ${total}/${max} on ${mine ? 'our' : 'your'} Carty G challenge (${label}). Same ${n} places, beat me: ${link}`;
 }
 function challengeItems(c) {           // same seed gives the same places on every phone
   let h = c.seed | 0;
@@ -611,8 +646,8 @@ function startSession(kind, items, label, extra) {
 }
 function hudMeta() {
   ui.hud = {
-    label: (S.sides ? `${S.sides[S.turn].name}'s turn` : S.label) + ` · ${S.i + 1} of ${S.queue.length}`,
-    score: S.sides ? S.sides.map(x => x.total).join(' – ') : `${S.total} pts`,
+    label: S.mini ? S.label : (S.sides ? `${S.sides[S.turn].name}'s turn` : S.label) + ` · ${S.i + 1} of ${S.queue.length}`,
+    score: S.kind === 'mystery' ? `${S.guesses.length} guess${S.guesses.length === 1 ? '' : 'es'}` : S.kind === 'run' ? `${S.chain.length - 1} tap${S.chain.length === 2 ? '' : 's'}` : S.sides ? S.sides.map(x => x.total).join(' – ') : `${S.total} pts`,
     progress: (S.i + (S.phase === 'reveal' ? 1 : 0)) / S.queue.length,
     turnColor: S.sides ? S.sides[S.turn].color : null,
   };
@@ -621,12 +656,22 @@ function ask() {
   const q = S.queue[S.i], it = S.cur = S.kind === 'first' ? q.first : q;
   S.phase = 'ask'; S.tap = S.hitName = S.near = null; S.km = 0; S.hint = false; reveal = null;
   S.turn = 0; S.taps = []; hudMeta();
-  if (S.kind === 'name') {
-    ui.ask = {pre: 'Which country is this?', name: '', sub: ''};
-    const same = countryPool().filter(c => c !== it && c.region === it.region && (it.tiny || !c.tiny));
+  if (S.kind === 'mystery') {
+    ui.ask = {pre: 'Find the mystery country', name: '', sub: ''};
+    ui.mini = {kind: 'mystery', title: 'Tap any country to guess', note: 'Each guess is shaded by how close it is: darker red means closer.', hintUsed: false};
+    show('mini'); fly([-rot[0], -rot[1]], 1);
+  } else if (S.kind === 'run') {
+    ui.ask = {pre: `${S.from.name} → ${it.name}`, name: '', sub: ''};
+    ui.mini = {kind: 'run', title: `Start: ${S.from.name}`, note: `Tap a country that borders it, and work your way to ${it.name}. The shortest route is ${S.best} taps.`, canUndo: false};
+    show('mini'); fly(S.from.ll, 2);
+  } else if (S.kind === 'name') {
+    const capQ = S.quiz === 'capital', isSt = it.type === 'state';
+    ui.ask = {pre: capQ ? `Capital of ${it.name}?` : `Which ${isSt ? UNIT[it.cc] : 'country'} is this?`, name: '', sub: ''};
+    const same = (isSt ? st[it.cc].states : countryPool().filter(c => c.region === it.region && (it.tiny || !c.tiny))).filter(c => c !== it && (!capQ || (c.cap && c.cap !== it.cap)));
     S.options = [it, ...pick(same, 3)].sort(() => Math.random() - .5);
-    ui.opts = S.options.map(c => ({name: c.name, cls: '', disabled: false}));
-    ui.optsWide = false; show('opts'); fly(it.ll, fitZoom(it));
+    ui.opts = S.options.map(c => ({name: capQ ? c.cap : c.name, cls: '', disabled: false}));
+    const z = fitZoom(it);
+    ui.optsWide = false; show('opts'); fly(isSt ? (it._lab || it.ll) : it.ll, isSt ? Math.min(z * 0.75, 12) : z);
   } else if (S.kind === 'first') {
     ui.ask = {pre: 'Which came first?', name: '', sub: ''};
     S.options = q.pair;
@@ -635,9 +680,10 @@ function ask() {
   } else {
     ui.clue = it.type === 'event';
     ui.ask = ui.clue ? {pre: 'Where did this go wrong?', name: '', sub: ''} : {pre: 'Tap on', name: it.name, sub: it.type === 'city' ? it.sub : ''};
-    ui.idleText = ui.clue ? it.clue : it.type === 'country' ? 'Spin the globe and tap the country.' : 'Spin the globe and tap as close as you can.';
-    ui.hintDisabled = false; ui.hintHidden = !!(S.sides || S.ch); show('idle');
-    const v = VIEW[set.region]; if (S.regionView && v) fly(v[0], v[1]); else fly([-rot[0], -rot[1]], 1);
+    ui.idleText = ui.clue ? it.clue : it.type === 'country' ? 'Spin the globe and tap the country.' : it.type === 'state' ? `Find the ${UNIT[it.cc]} and tap it.` : 'Spin the globe and tap as close as you can.';
+    ui.hintDisabled = false; ui.hintHidden = !!(S.sides || S.ch || S.cc); show('idle');
+    const v = VIEW[set.region];
+    if (S.cc) fly(CC_VIEW[S.cc][0], CC_VIEW[S.cc][1]); else if (S.regionView && v) fly(v[0], v[1]); else fly([-rot[0], -rot[1]], 1);
   }
   emit();
 }
@@ -646,6 +692,8 @@ function tapAt(x, y) {
   if (screen === 'home' || Math.hypot(x - cx, y - cy) > r * zoom) return;
   const ll = proj.invert([x, y]); if (!ll || isNaN(ll[0])) return;
   if (screen === 'explore') return exploreTap(x, y, ll);
+  if (S && S.phase === 'ask' && S.kind === 'mystery') return mysteryTap(ll);
+  if (S && S.phase === 'ask' && S.kind === 'run') return runTap(ll);
   if (!S || S.phase !== 'ask' || S.kind !== 'tap') return;
   S.tap = ll;
   if (set.confirm || S.sides) { show('placed'); emit(); invalidate(); } else lockIn();
@@ -656,8 +704,12 @@ function evalTap(it, ll) {
     const hit = countryAt(ll); hitName = hit ? hit.properties.name : null;
     if (hitName === it.atlas) km = 0;
     else { const n = nearestOn(featOf(it), ll); km = n.km < 25 ? 0 : n.km; near = km ? n.pt : null; }
-  } else { km = d3.geoDistance(ll, it.ll) * KM; if (km < (it.type === 'event' ? 60 : 20)) km = 0; }
-  return {ll, km, near, hitName, pts: scoreFor(km)};
+  } else if (it.type === 'state') {
+    const hit = stateAt(it.cc, ll); hitName = hit ? hit.properties.n : null;
+    if (hitName === it.name) km = 0;
+    else { const n = nearestOn(it.f, ll); km = n.km < 12 ? 0 : n.km; near = km ? n.pt : null; }
+  } else { km = d3.geoDistance(ll, it.ll) * KM; if (km < (it.type === 'event' ? 60 : S.cc ? 12 : 20)) km = 0; }
+  return {ll, km, near, hitName, pts: scoreFor(km, S.scale)};
 }
 export function lockIn() {
   if (!S || S.phase !== 'ask' || !S.tap) return;
@@ -673,8 +725,9 @@ export function lockIn() {
 }
 function revealFly(it, far) {
   reveal = {t0: performance.now() + (reduce.matches ? -9999 : 350), dur: 1100};
-  const zt = it.type === 'country' ? clamp(fitZoom(it), 1.6, 5) : 4;
-  fly(it.ll, far > 0 ? clamp(42 / (far / 111.19), 1, zt) : zt);
+  const base = S.cc ? CC_VIEW[S.cc][1] : 1;
+  const zt = it.type === 'country' ? clamp(fitZoom(it), 1.6, 5) : it.type === 'state' ? clamp(fitZoom(it) * 0.7, base, 12) : S.cc ? base * 1.8 : 4;
+  fly(it.type === 'state' && it._lab ? it._lab : it.ll, far > 0 ? clamp(42 / (far / 111.19), base * 0.8, zt) : zt);
 }
 function finishMulti() {
   const it = S.cur;
@@ -696,7 +749,7 @@ export function ready() {
 export function answerName(i) {
   if (!S || S.phase !== 'ask' || (S.kind !== 'name' && S.kind !== 'first')) return;
   const c = S.options[i], first = S.kind === 'first';
-  ui.opts = S.options.map((o, j) => ({name: first ? o.title : o.name, note: first ? o.when : '', disabled: true, cls: o === S.cur ? 'ok' : (j === i ? 'no' : '')}));
+  ui.opts = S.options.map((o, j) => ({name: first ? o.title : S.quiz === 'capital' ? o.cap : o.name, note: first ? o.when : '', disabled: true, cls: o === S.cur ? 'ok' : (j === i ? 'no' : '')}));
   finish(c === S.cur ? 100 : 0, 0);
 }
 function finish(pts, km) {
@@ -710,9 +763,10 @@ function finish(pts, km) {
     cheer = pts ? 'History degree not wasted.' : 'Time is confusing. So were they.';
     sub = `${it.title} · ${it.when}`; fact = it.punch;
   } else if (S.kind === 'name') {
-    title = pts ? 'Correct!' : 'It was ' + it.name;
+    const where = it.region ? REGION[it.region] : COUNTRY_SETS[it.cc];
+    title = pts ? 'Correct!' : S.quiz === 'capital' ? 'It is ' + it.cap : 'It was ' + it.name;
     cheer = pts ? 'Nice eye.' : 'It will stick next time.';
-    sub = (it.cap ? `Capital: ${it.cap} · ` : '') + REGION[it.region];
+    sub = S.quiz === 'capital' ? `${it.cap} is the capital of ${it.name}` : (it.cap ? `Capital: ${it.cap} · ` : '') + where;
   } else {
     title = km === 0 ? 'Bullseye!' : fmt(km) + ' off';
     cheer = pts >= 95 ? 'Perfect pin.' : pts >= 80 ? 'So close.' : pts >= 50 ? 'Right neighbourhood.' : pts >= 20 ? 'A bit of a trek.' : 'Now you know where it is.';
@@ -721,6 +775,10 @@ function finish(pts, km) {
       const other = S.hitName && S.hitName !== it.atlas ? (infoByAtlas[S.hitName] ? infoByAtlas[S.hitName].name : S.hitName) : '';
       sub = other ? `You tapped ${other}.` : km ? 'You landed in open water.' : it.cap ? `Capital: ${it.cap}` : REGION[it.region];
       if (km && it.cap) fact = `${it.name}: capital ${it.cap}. ${dir}`;
+    } else if (it.type === 'state') {
+      const other = S.hitName && S.hitName !== it.name ? S.hitName : '';
+      sub = other ? `You tapped ${other}.` : km ? 'You landed outside it.' : `Capital: ${it.cap}`;
+      if (km) fact = `${it.name}: capital ${it.cap}. ${dir}`;
     } else if (it.type === 'event') {
       sub = `${it.title} · ${it.when}`; fact = it.punch + (dir ? ' ' + dir : '');
       cheer = pts >= 95 ? 'You were clearly there.' : pts >= 80 ? 'Close enough for a historian.' : pts >= 50 ? 'Right empire, wrong province.' : pts >= 20 ? 'Maps were worse back then too.' : 'Confidently wrong. Very historical.';
@@ -774,14 +832,17 @@ function summaryChallenge(max) {
     text = `Carty G (${S.label}): ${board.map(b => `${b.name} ${b.total}`).join(', ')}. ${d > 0 ? 'Your move' : 'Rematch?'} ${link}`;
   } else {
     line = c.mine ? 'Text your score so they know what to beat.' : 'Text your score back.';
-    text = `I scored ${S.total}/${max} on ${c.mine ? 'our' : 'your'} Carty G challenge (${S.label}). Same ${c.n} places, beat me: ${link}`;
+    text = scoreText(S.total, max, S.label, c.n, link, c.mine);
   }
   incoming = {seed: c.seed, cat: c.cat, reg: c.reg, n: c.n, board, mine: c.mine};
-  return {line, text, board};
+  draftCh = {seed: newSeed(), cat: c.cat, reg: c.reg, n: c.n, board: []}; draftKey = 'rematch';   // a fresh set of places, ready to send
+  const rematch = SMS + encodeURIComponent(`Rematch? ${S.label}, ${c.n} rounds, new places: ${chLink(draftCh)}`);
+  return {line, text, board, rematch};
 }
 function summary() {
   S.phase = 'done';
   const max = S.queue.length * 100, pct = S.total / max, secs = Math.round((Date.now() - S.t0) / 1000);
+  if (S.mini) return summaryMini();
   if (S.sides) return summaryMulti(max);
   const ch = S.ch ? summaryChallenge(max) : null;
   const miss = S.log.filter(r => r.pts < 75).map(r => r.it);
@@ -804,22 +865,32 @@ function summary() {
     verdict: ch ? ch.line : S.history ? (pct >= .9 ? 'Suspiciously good. Were you there?' : pct >= .7 ? 'Solid. Those who learn history get to watch everyone else repeat it.' : pct >= .45 ? 'Not bad. History is mostly other people\'s mistakes anyway.' : 'Rough. On the bright side, nobody lost an empire.') : pct >= .9 ? 'Sharp. You know these cold.' : pct >= .7 ? 'Solid work. A few spots to tighten up.' : pct >= .45 ? 'Getting there. Run the misses again.' : 'Tough round. Every miss is one you will remember.',
     nudge, board: ch ? ch.board : null,
     rows: [...S.log].sort((a, b) => a.pts - b.pts).map(r => ({name: r.it.title || r.it.name, detail: r.km ? `${fmt(r.km)} off` : S.kind === 'first' ? r.it.when : '', pts: r.pts, tier: tierOf(r.pts)})),
-    canRetry: !!miss.length && !S.daily && !S.ch && S.kind !== 'first', canAgain: !S.daily && !S.ch, againLabel: 'Play again', celebrate: pct >= .8, share,
+    canRetry: !!miss.length && !S.daily && !S.ch && S.kind !== 'first', canAgain: !S.daily && !S.ch, againLabel: 'Play again', celebrate: pct >= .8, share, rematchHref: ch ? ch.rematch : null,
   };
   emit();
 }
 export function retryMisses() { const miss = S.log.filter(r => r.pts < 75).map(r => r.it); startSession(S.kind, miss, 'Retry', S.history ? {history: true} : null); }
 export function again() {
   const s = S;
-  if (s.sides) startPP(s.sides.map(x => x.name)); else if (s.kind === 'first') startFirst(); else if (s.history) startHistory(); else if (s.kind === 'name') startName();
+  if (s.mini) return s.kind === 'mystery' ? startMystery(true) : startRun(true);
+  if (s.sides) startPP(s.sides.map(x => x.name)); else if (s.kind === 'first') startFirst(); else if (s.history) startHistory(); else if (s.kind === 'name') startName(s.quiz);
   else if (s.label === 'Retry' || s.label === 'Weak spots') startSession('tap', pick(s.queue, s.queue.length), s.label); else startPractice();
 }
 export function goHome() { setScreen('home'); }
 
 // ---------- Starting things from the home screen ----------
 export function startDaily() { startSession('tap', dailyItems(), 'Daily', {daily: true}); }
-export function startPractice() { startSession('tap', pick(pool(set.cat, set.region), set.rounds), catLabel(set.cat, set.region), {regionView: set.region !== 'ALL'}); }
-export function startName() { startSession('name', pick(countryPool().filter(c => set.region === 'ALL' || c.region === set.region), set.rounds), 'Name it'); }
+const practiceReg = () => isStateCat(set.cat) ? set.cc : set.region;
+export function startPractice() {
+  const cat = set.cat, reg = practiceReg();
+  const go = () => startSession('tap', pick(pool(cat, reg), set.rounds), catLabel(cat, reg), isStateCat(cat) ? {cc: reg, scale: CC_SCALE[reg] || 1500} : {regionView: reg !== 'ALL'});
+  if (isStateCat(cat)) withStates(go); else go();
+}
+export function startName(quiz) {     // 'capital' asks for the capital; otherwise it asks for the name
+  const capQ = quiz === 'capital', label = capQ ? 'Name the capital' : 'Name it', extra = {quiz: capQ ? 'capital' : 'name'};
+  if (isStateCat(set.cat)) { const cc = set.cc; return withStates(() => startSession('name', pick(st[cc].states, set.rounds), `${label} · ${COUNTRY_SETS[cc]}`, Object.assign({cc}, extra))); }
+  startSession('name', pick(countryPool().filter(c => (set.region === 'ALL' || c.region === set.region) && (!capQ || c.cap)), set.rounds), label, extra);
+}
 // ---------- History stories ----------
 let stories = load('gtt-stories', []); if (!Array.isArray(stories)) stories = [];   // titles unlocked by playing
 export function openStory(title) {     // the few-paragraph lesson behind an event; the text loads on first use
@@ -865,16 +936,17 @@ export function homeData() {
     insight: best ? {region: best.name, score: Math.round(best.m)} : null,
     log: load('gtt-log', []).slice(-12).map((r, i) => ({i: i + 1, pct: r.pct, label: r.label})),
     stage: seen === 0 ? 'new' : seen < 60 ? 'returning' : 'power',
-    incoming: incomingView(), chHref: prepChallenge(), stories: {got: stories.length, total: events.length},
+    incoming: incomingView(), invite: prepChallenge(), mini: miniToday(), stories: {got: stories.length, total: events.length},
   };
 }
 
 // ---------- Play with friends ----------
 let draftCh = null, draftKey = '';
 function prepChallenge() {             // keeps the Challenge by text link ready, so one tap opens the draft
-  const key = [set.cat, set.region, set.rounds].join('|');
-  if (!draftCh || draftKey !== key) { draftKey = key; draftCh = {seed: Math.floor(Math.random() * 2147483647), cat: set.cat, reg: set.region, n: set.rounds, board: []}; }
-  return SMS + encodeURIComponent(`Carty G challenge: ${catLabel(set.cat, set.region)}, ${set.rounds} rounds. Same places for both of us. Play here: ${chLink(draftCh)}`);
+  const reg = practiceReg(), key = [set.cat, reg, set.rounds].join('|');
+  if (!draftCh || draftKey !== key) { draftKey = key; draftCh = {seed: newSeed(), cat: set.cat, reg, n: set.rounds, board: []}; }
+  const text = inviteText(catLabel(set.cat, reg), set.rounds, chLink(draftCh));
+  return {href: SMS + encodeURIComponent(text), text};
 }
 export function challengeSent() {     // runs on the tap that opens Messages
   const c = Object.assign({mine: true}, draftCh);
@@ -892,8 +964,14 @@ function incomingView() {
     textHref: played ? SMS + encodeURIComponent(`Carty G (${label}): ${board.map(b => `${b.name} ${b.total}`).join(', ')}. ${chLink({seed: c.seed, cat: c.cat, reg: c.reg, n: c.n, board})}`) : null,
   };
 }
-export function acceptChallenge() { const c = incoming; if (c) startSession('tap', challengeItems(c), catLabel(c.cat, c.reg), {ch: c}); }
-export function dismissChallenge() { incoming = null; save('gtt-pending', null); emit(); }
+export function acceptChallenge() {
+  const c = incoming; if (!c) return;
+  ui.landing = null;
+  const go = () => startSession('tap', challengeItems(c), catLabel(c.cat, c.reg), Object.assign({ch: c}, isStateCat(c.cat) ? {cc: c.reg, scale: CC_SCALE[c.reg] || 1500} : {}));
+  if (isStateCat(c.cat)) withStates(go); else go();
+}
+export function dismissLanding() { ui.landing = null; emit(); }
+export function dismissChallenge() { incoming = null; ui.landing = null; save('gtt-pending', null); emit(); }
 export function savedSides() { return load('gtt-sides', ['Team 1', 'Team 2']); }
 export function startPP(names) {
   names = names.map(cleanName).filter(Boolean);
@@ -949,8 +1027,163 @@ export function search(text) {
   ui.exp = Object.assign({}, ui.exp, {query: text, results: hits, suggested: false}); emit();
 }
 
+// ---------- States and provinces ----------
+// Shapes and capitals for ten countries live in one file that is fetched the first time they are needed.
+let st = null, stLoading = null;
+function loadStates() {
+  if (st) return Promise.resolve(st);
+  return stLoading || (stLoading = fetch(statesUrl).then(r => r.json()).then(d => {
+    const out = {};
+    for (const cc of Object.keys(COUNTRY_SETS)) {
+      const feats = topojson.feature(d.topo, d.topo.objects[cc]).features, capBy = {}, states = [], caps = [];
+      (d.caps[cc] || []).forEach(r => { capBy[r[0]] = r; });
+      feats.forEach(f => {
+        const n = f.properties.n, c = capBy[n]; if (!c) return;
+        f._b = d3.geoBounds(f);
+        const s = {k: `s:${cc}:${n}`, type: 'state', cc, name: n, f, cap: c[1], ll: [c[3], c[2]]};
+        fitZoom(s); states.push(s);
+        caps.push({k: `sc:${cc}:${c[1]}:${n}`, type: 'city', name: c[1], sub: n, cc, ll: [c[3], c[2]]});
+      });
+      out[cc] = {feats: feats.filter(f => capBy[f.properties.n]), states, caps};
+    }
+    st = out; emit(); return st;
+  }).catch(e => { stLoading = null; throw e; }));
+}
+function withStates(go) {              // runs `go` once the states file is in
+  if (st) return go();
+  toast('Loading states…', 1500);
+  loadStates().then(go).catch(() => toast('The states map could not load. Check your connection.'));
+}
+function stateAt(cc, ll) {
+  for (const f of st[cc].feats) if (inBox(ll, f._b) && d3.geoContains(f, ll)) return f;
+  return null;
+}
+function drawStates(cc, topo, edge) {
+  const it = S.cur, mark = {};
+  if (it && it.type === 'state') {
+    if (S.phase === 'reveal') { mark[it.name] = COL.good; if (S.hitName && S.hitName !== it.name) mark[S.hitName] = COL.bad; }
+    else if (S.kind === 'name') mark[it.name] = COL.accent;
+  }
+  for (const f of st[cc].feats) {
+    const c = mark[f.properties.n];
+    ctx.beginPath(); path(f);
+    if (c) { ctx.globalAlpha = topo ? .62 : .92; ctx.fillStyle = c; ctx.fill(); ctx.globalAlpha = 1; }
+    if (set.hard && !c) continue;
+    ctx.lineWidth = edge + 1.2; ctx.strokeStyle = 'rgba(10,16,26,.32)'; ctx.stroke();
+    ctx.lineWidth = Math.max(0.8, edge * 0.9); ctx.strokeStyle = c ? '#fff' : topo ? 'rgba(255,255,255,.8)' : 'rgba(84,62,36,.8)'; ctx.stroke();
+  }
+}
+
+// ---------- Globe games: Mystery country and Border run ----------
+let adj = null;                        // country -> the countries it shares a land border with
+function buildAdj(world) {
+  const gs = world.objects.countries.geometries, nb = topojson.neighbors(gs), ok = a => infoByAtlas[a] && !infoByAtlas[a].tiny;
+  adj = {};
+  gs.forEach((g, i) => { const a = g.properties.name; if (ok(a)) adj[a] = nb[i].map(j => gs[j].properties.name).filter(ok); });
+}
+function seeded(str) {                 // the same text always gives the same sequence, so a daily game matches on every phone
+  let h = 2166136261; for (const ch of str) h = Math.imul(h ^ ch.charCodeAt(0), 16777619);
+  return () => { h = h + 0x6D2B79F5 | 0; let t = Math.imul(h ^ h >>> 15, 1 | h); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+}
+const miniToday = () => { const m = load('gtt-mini', {}); return m && m.date === today() ? m : {date: today()}; };
+function heat(km) {                    // pale for far away, deep red for close
+  const stops = [[253, 236, 200], [250, 190, 90], [240, 120, 50], [205, 40, 40]], x = clamp(1 - km / 9000, 0, 1) * 3, i = Math.min(2, Math.floor(x)), f = x - i;
+  return `rgb(${stops[i].map((v, k) => Math.round(v + (stops[i + 1][k] - v) * f)).join(',')})`;
+}
+export function startMystery(random) {
+  if (!hi || !adj) return toast('Still loading the map. Try again in a moment.');
+  const daily = !random && !miniToday().mystery, big = countries.filter(c => !c.tiny), r = daily ? seeded('mystery' + today()) : Math.random;
+  startSession('mystery', [big[Math.floor(r() * big.length)]], daily ? "Today's mystery" : 'Mystery country', {mini: true, dailyMini: daily, guesses: []});
+}
+function mysteryTap(ll) {
+  const f = countryAt(ll), c = f && infoByAtlas[f.properties.name], t = S.cur;
+  if (!c) return toast(f ? 'That one is not in the game. Try a country.' : 'Tap a country to guess.', 1600);
+  if (S.guesses.some(g => g.c === c)) return toast(`You already tried ${c.name}.`, 1500);
+  fitZoom(c); fitZoom(t);
+  const border = adj[c.atlas] && adj[c.atlas].includes(t.atlas), km = c === t ? 0 : d3.geoDistance(c._lab || c.ll, t._lab || t.ll) * KM;
+  const prev = S.guesses.length ? S.guesses[S.guesses.length - 1].km : null;
+  S.guesses.push({c, km, border, color: c === t ? COL.good : border ? '#a11616' : heat(km)});
+  if (c === t) return finishMystery(true);
+  ui.mini = {kind: 'mystery', title: `${c.name}: ${border ? 'it borders the answer' : fmt(km) + ' away'}`, note: prev == null ? 'Darker red means closer. Keep guessing.' : km < prev ? 'Warmer.' : 'Colder.', hintUsed: S.hint};
+  hudMeta(); emit(); invalidate();
+}
+function finishMystery(found) {
+  const t = S.cur, n = S.guesses.length, pts = found ? clamp(110 - 10 * n - (S.hint ? 10 : 0), 10, 100) : 0;
+  S.phase = 'reveal'; S.pts = pts; S.total = pts; S.km = 0;
+  S.rows = S.guesses.map((g, i) => ({name: `${i + 1}. ${g.c.name}`, detail: g.c === t ? 'the answer' : g.border ? 'borders it' : fmt(g.km), pts: '', tier: ''}));
+  S.verdictText = found ? `Found in ${n} guess${n === 1 ? '' : 'es'}.` : `It was ${t.name}.`;
+  const sq = S.guesses.map(g => g.c === t ? '🟩' : g.border || g.km < 1500 ? '🟥' : g.km < 4000 ? '🟧' : '🟨').join('');
+  S.share = found ? `Carty G mystery country${S.dailyMini ? ' ' + today() : ''}: found in ${n} ${sq}\n${LIVE_URL}` : null;
+  if (found && S.dailyMini) { const m = miniToday(); m.mystery = n; save('gtt-mini', m); }
+  ui.res = {key: (ui.res ? ui.res.key : 0) + 1, story: null, pts, tier: tierOf(pts), title: found ? `${t.name}!` : `It was ${t.name}`, cheer: found ? (n <= 3 ? 'Detective work.' : n <= 7 ? 'Nicely narrowed down.' : 'Got there in the end.') : 'It was hiding in plain sight.',
+    sub: `${n} guess${n === 1 ? '' : 'es'}` + (t.cap ? ` · capital ${t.cap}` : ''), fact: '', next: 'Results', peak: found && n <= 4};
+  hudMeta(); show('res'); emit();
+  reveal = {t0: performance.now(), dur: 900}; fly(t.ll, clamp(fitZoom(t), 1.6, 4));
+}
+function bfs(from) { const d = {[from]: 0}, q = [from]; for (let i = 0; i < q.length; i++) for (const n of adj[q[i]] || []) if (!(n in d)) { d[n] = d[q[i]] + 1; q.push(n); } return d; }
+function shortest(from, to) {
+  const prev = {[from]: null}, q = [from];
+  for (let i = 0; i < q.length && !(to in prev); i++) for (const n of adj[q[i]] || []) if (!(n in prev)) { prev[n] = q[i]; q.push(n); }
+  const p = []; for (let x = to; x != null; x = prev[x]) p.unshift(x); return p;
+}
+export function startRun(random) {
+  if (!hi || !adj) return toast('Still loading the map. Try again in a moment.');
+  const daily = !random && !miniToday().run, r = daily ? seeded('run' + today()) : Math.random, names = Object.keys(adj).filter(a => adj[a].length).sort();
+  let from = null, to = null, best = 0;
+  for (let i = 0; i < 300 && !to; i++) {
+    from = names[Math.floor(r() * names.length)];
+    const d = bfs(from), far = Object.keys(d).filter(k => d[k] >= 3 && d[k] <= 6).sort();
+    if (far.length) { to = far[Math.floor(r() * far.length)]; best = d[to]; }
+  }
+  if (!to) return toast('Could not set up a run. Try again.');
+  startSession('run', [infoByAtlas[to]], daily ? "Today's border run" : 'Border run', {mini: true, dailyMini: daily, from: infoByAtlas[from], chain: [infoByAtlas[from]], best});
+}
+function runTap(ll) {
+  const f = countryAt(ll), c = f && infoByAtlas[f.properties.name], last = S.chain[S.chain.length - 1];
+  if (!c || c.tiny) return toast('Tap a country next to your route.', 1500);
+  if (c === last) return;
+  if (S.chain.includes(c)) return toast(`${c.name} is already on your route.`, 1500);
+  if (!adj[last.atlas] || !adj[last.atlas].includes(c.atlas)) return toast(`${c.name} does not border ${last.name}.`, 1800);
+  S.chain.push(c);
+  if (c === S.cur) return finishRun(true);
+  const steps = S.chain.length - 1;
+  ui.mini = {kind: 'run', title: `Now in ${c.name}`, note: `${steps} tap${steps === 1 ? '' : 's'} so far. Heading for ${S.cur.name}; the shortest route is ${S.best}.`, canUndo: true};
+  hudMeta(); emit(); invalidate();
+}
+function finishRun(done) {
+  const t = S.cur, steps = S.chain.length - 1, pts = done ? clamp(100 - 15 * (steps - S.best), 20, 100) : 0;
+  if (!done) S.path = shortest(S.from.atlas, t.atlas);
+  const route = done ? S.chain.map(c => c.name) : S.path.map(a => infoByAtlas[a].name);
+  S.phase = 'reveal'; S.pts = pts; S.total = pts; S.km = 0;
+  S.rows = route.map((n, i) => ({name: `${i === 0 ? 'Start' : i}. ${n}`.replace('Start. ', 'Start: '), detail: '', pts: '', tier: ''}));
+  S.verdictText = done ? (steps === S.best ? `The shortest route: ${steps} taps.` : `${steps} taps. The shortest route is ${S.best}.`) : `A shortest route takes ${S.best} taps.`;
+  S.share = done ? `Carty G border run${S.dailyMini ? ' ' + today() : ''}: ${S.from.name} to ${t.name} in ${steps} (best ${S.best}).\n${LIVE_URL}` : null;
+  if (done && S.dailyMini) { const m = miniToday(); m.run = steps; save('gtt-mini', m); }
+  ui.res = {key: (ui.res ? ui.res.key : 0) + 1, story: null, pts, tier: tierOf(pts), title: done ? (steps === S.best ? 'Perfect route!' : `Made it in ${steps}`) : 'Route revealed',
+    cheer: done ? (steps === S.best ? 'No shorter way exists.' : `The shortest is ${S.best}.`) : 'Borders are sneaky.', sub: route.join(' → '), fact: '', next: 'Results', peak: done && steps === S.best};
+  hudMeta(); show('res'); emit();
+  reveal = {t0: performance.now(), dur: 900}; invalidate();
+}
+export function miniHint() {
+  if (!S || S.kind !== 'mystery' || S.phase !== 'ask' || S.hint) return;
+  S.hint = true; ui.mini = Object.assign({}, ui.mini, {hintUsed: true}); emit();
+  toast(`It's in ${REGION[S.cur.region]}. That costs you 10 points.`, 3200);
+}
+export function miniUndo() {
+  if (!S || S.kind !== 'run' || S.phase !== 'ask' || S.chain.length < 2) return;
+  S.chain.pop(); const last = S.chain[S.chain.length - 1];
+  ui.mini = {kind: 'run', title: S.chain.length === 1 ? `Start: ${last.name}` : `Back in ${last.name}`, note: `Tap a country that borders it. The shortest route is ${S.best}.`, canUndo: S.chain.length > 1};
+  hudMeta(); emit(); invalidate();
+}
+export function miniGiveUp() { if (!S || S.phase !== 'ask') return; if (S.kind === 'mystery') finishMystery(false); else if (S.kind === 'run') finishRun(false); }
+function summaryMini() {
+  ui.summary = {kind: 'solo', eyebrow: S.label, total: S.pts, max: 100, pct: S.pts / 100, verdict: S.verdictText, nudge: S.dailyMini && S.pts ? 'A new one lands tomorrow.' : '', board: null, rows: S.rows,
+    canRetry: false, canAgain: true, againLabel: 'Play another', celebrate: S.pts >= 70, share: S.share};
+  emit();
+}
+
 // ---------- Boot and mounting ----------
-export { set, SMS, CATS, REGION, VERSION, setTopo };
+export { set, SMS, CATS, REGION, VERSION, setTopo, COUNTRY_SETS, UNIT, TONES, isStateCat };
 function loadFine() {                  // close-up outlines are fetched the first time someone zooms in
   fineAsked = true;
   fetch(world10Url).then(r => r.json()).then(w => { fine = prep(w); invalidate(); }).catch(() => {});
@@ -965,10 +1198,11 @@ export function mount(canvas, glCanvas, stage) {
 }
 export function boot() {
   try { const q = new URLSearchParams(location.search).get('c'); if (q) incoming = decodeCh(q); } catch (e) {}
+  if (incoming && !chRes[chKey(incoming)]) { const top = [...incoming.board].sort((a, b) => b.total - a.total)[0]; ui.landing = {label: catLabel(incoming.cat, incoming.reg), n: incoming.n, by: top ? top.name : '', beat: top ? top.total : null, max: incoming.n * 100}; }
   if (!incoming) { const pd = load('gtt-pending', null); if (pd && pd.seed >= 0 && CATS[pd.cat]) incoming = pd; }
   fetch(world110Url).then(r => r.json()).then(w => {
     lo = prep(w); ui.loading = false; emit(); resize();
-    return fetch(world50Url).then(r => r.json()).then(w2 => { hi = prep(w2); emit(); invalidate(); });
+    return fetch(world50Url).then(r => r.json()).then(w2 => { hi = prep(w2); buildAdj(w2); emit(); invalidate(); });
   }).catch(() => { if (!lo) { ui.loadError = true; emit(); } });
   addEventListener('keydown', e => {
     if (e.key !== 'Enter' || (e.target && /INPUT|TEXTAREA/.test(e.target.tagName))) return;
@@ -977,4 +1211,4 @@ export function boot() {
   });
 }
 // test and debugging hooks
-window.__carty = {get S() { return S; }, set, scoreFor, ui, get gl() { return !!gl; }, get glReady() { return glReady; }, get glHidden() { return glc ? glc.hidden : true; }, get incoming() { return incoming; }, get fine() { return !!fine; }, get detail() { return detShown ? {level: detPlan && detPlan.z, tiles: detShown[4]} : null; }, renderMs(m) { const a = performance.now(); for (let i = 0; i < 5; i++) render(a, m); return (performance.now() - a) / 5; }, setView(lon, lat, z) { rot = [-lon, -lat, 0]; zoom = z; invalidate(); }};
+window.__carty = {get S() { return S; }, set, scoreFor: km => scoreFor(km), get st() { return !!st; }, get adj() { return adj; }, info: n => infoByAtlas[n] && {name: infoByAtlas[n].name, ll: infoByAtlas[n].ll}, ui, get gl() { return !!gl; }, get glReady() { return glReady; }, get glHidden() { return glc ? glc.hidden : true; }, get incoming() { return incoming; }, get fine() { return !!fine; }, get detail() { return detShown ? {level: detPlan && detPlan.z, tiles: detShown[4]} : null; }, renderMs(m) { const a = performance.now(); for (let i = 0; i < 5; i++) render(a, m); return (performance.now() - a) / 5; }, setView(lon, lat, z) { rot = [-lon, -lat, 0]; zoom = z; invalidate(); }};

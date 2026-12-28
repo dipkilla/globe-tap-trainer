@@ -1,4 +1,4 @@
-import asyncio, sys, urllib.parse, io
+import asyncio, sys, urllib.parse, urllib.request, io
 from playwright.async_api import async_playwright
 from PIL import Image, ImageChops, ImageStat
 from tileroute import tile_route
@@ -40,7 +40,7 @@ async def main():
         ok('scoring drops evenly with distance', sc==[100,90,80,70,50,20,0,0], str(sc))
         a=await shot(pg)
         await pg.click('#settingsBtn'); await pg.wait_for_timeout(400); await snap(pg,'settings')
-        ok('settings open, version shown', 'Version 14' in await pg.text_content('#ver'))
+        ok('settings open, version shown', 'Version 15' in await pg.text_content('#ver'))
         t0=await pg.evaluate('__carty.set.topo')
         await pg.click('label:has(#tTopo)'); await pg.wait_for_timeout(2200); await pg.click('#settingsDone'); await pg.wait_for_timeout(500)
         st=await pg.evaluate('[__carty.gl,__carty.glReady,__carty.set.topo,__carty.glHidden]')
@@ -54,6 +54,11 @@ async def main():
         await pg.click('#rnds [data-v="5"]'); await pg.click('#cats [data-v=capital]'); await pg.wait_for_timeout(200)
         await pg.click('#tab-friends'); await pg.wait_for_timeout(400); await snap(pg,'friends')
         href0=await pg.get_attribute('#chBtn','href'); body0=urllib.parse.unquote(href0.split('body=')[1])
+        await pg.click('#tones [data-v=trash]'); await pg.wait_for_timeout(200)
+        ok('message style changes the draft', 'embarrass' in urllib.parse.unquote(await pg.get_attribute('#chBtn','href')))
+        await pg.click('#tones [data-v=friendly]'); await pg.wait_for_timeout(200)
+        href0=await pg.get_attribute('#chBtn','href'); body0=urllib.parse.unquote(href0.split('body=')[1])
+        ok('challenge links are short and clean', len(body0.split('?c=')[1])<40 and '%' not in href0.split('%3Fc%3D')[1], body0.split('?c=')[1])
         ok('Challenge by text is a ready text draft, no name needed', href0.startswith('sms:') and 'Capitals, 5 rounds' in body0 and 'Play here: https://dipkilla.github.io/globe-tap-trainer/?c=' in body0 and (await pg.input_value('#pname'))=='', body0)
         await pg.evaluate("document.getElementById('chBtn').removeAttribute('href')")  # no Messages app in test browsers; the tap handler still runs
         await pg.click('#chBtn'); await pg.wait_for_timeout(1200)
@@ -72,10 +77,12 @@ async def main():
         txt=await pg.input_value('#shareOut'); href=await pg.get_attribute('#textBtn','href')
         ok('score draft visible after my turn', await pg.is_visible('#draft') and await pg.is_visible('#textBtn') and 'I scored' in txt and '?c=' in txt, txt)
         ok('Text it opens that draft', href.startswith('sms:') and urllib.parse.unquote(href.split('body=')[1])==txt)
+        rm=await pg.get_attribute('#rematchBtn','href'); ok('one-tap rematch drafts a new challenge', bool(rm) and rm.startswith('sms:') and 'Rematch' in urllib.parse.unquote(rm) and '?c=' in urllib.parse.unquote(rm))
         await pg.fill('#shareOut','Edited '+txt); ok('editing draft updates Text it', urllib.parse.unquote((await pg.get_attribute('#textBtn','href')).split('body=')[1]).startswith('Edited I scored'))
         pg2=await page(B+'?'+body0.split('?')[1])
         ok('friend sees the challenge', await pg2.is_visible('#incoming') and "You've been challenged" in await pg2.text_content('#inEy'))
-        await pg2.click('#acceptBtn'); await pg2.wait_for_timeout(600)
+        ok('challenge link opens a landing screen', await pg2.is_visible('#landing') and 'challenged' in await pg2.text_content('#landT')); await pg2.screenshot(path='v9_landing.png') if SHOTS else None
+        await pg2.click('#landPlay'); await pg2.wait_for_timeout(600)
         ok('friend gets the same places', places==await pg2.evaluate('__carty.S.queue.map(x=>x.name).join("|")'), places)
         await play(pg2,5,-60)
         t2=await pg2.input_value('#shareOut'); ok('friend reply draft has score and link', 'I scored' in t2 and 'Friend' in urllib.parse.unquote(t2), t2)
@@ -99,6 +106,44 @@ async def main():
         ok('daily finishes with draft', await pg.is_visible('#draft') and 'Carty G Daily' in await pg.input_value('#shareOut')); await snap(pg,'dailysum')
         await pg.click('#sumHome'); await pg.wait_for_timeout(600); await snap(pg,'home_after')
         ok('home shows the finished daily and a streak', '/ 500' in await pg.text_content('#home') and await pg.is_visible('#streak'))
+        # states and provinces
+        await pg.click('#tab-play'); await pg.wait_for_timeout(300)
+        await pg.click('#cats [data-v=state]'); await pg.wait_for_timeout(200); await pg.click('#ccs [data-v=US]'); await pg.wait_for_timeout(200); await snap(pg,'states_pick')
+        await pg.click('#startBtn')
+        for k in range(20):
+            await pg.wait_for_timeout(400)
+            if await pg.evaluate('__carty.st && !!__carty.S && __carty.S.cc==="US"'): break
+        ok('US states practice starts', await pg.evaluate('__carty.st && __carty.S.cc==="US" && __carty.S.scale===1500 && __carty.S.cur.type==="state"'), await pg.text_content('#ask'))
+        await pg.wait_for_timeout(900); await snap(pg,'states_ask')
+        await play(pg,5,10,'states'); ok('states session finishes', await pg.is_visible('#sum') and await pg.locator('#list li').count()==5); await pg.click('#sumHome'); await pg.wait_for_timeout(600)
+        await pg.click('#cats [data-v=scap]'); await pg.click('#ccs [data-v=CA]'); await pg.wait_for_timeout(200); await pg.click('#startBtn'); await pg.wait_for_timeout(1200)
+        ok('state capitals practice starts for Canada', await pg.evaluate('__carty.S.cc==="CA" && __carty.S.cur.type==="city"'), await pg.text_content('#ask'))
+        await pg.click('#homeBtn'); await pg.wait_for_timeout(500)
+        await pg.evaluate("document.getElementById('nameBtn').click()"); await pg.wait_for_timeout(1300)
+        ok('name the province quiz', 'province' in await pg.text_content('#ask') and await pg.locator('#opts button').count()==4); await snap(pg,'states_name')
+        await pg.click('#homeBtn'); await pg.wait_for_timeout(500)
+        await pg.evaluate("document.getElementById('capBtn').click()"); await pg.wait_for_timeout(1300)
+        ok('name the capital quiz', 'Capital of' in await pg.text_content('#ask') and await pg.locator('#opts button').count()==4)
+        await pg.locator('#opts button').first.click(); await pg.wait_for_timeout(400); ok('capital quiz answers', await pg.is_visible('#res'))
+        await pg.click('#homeBtn'); await pg.wait_for_timeout(500); await pg.click('#cats [data-v=capital]'); await pg.wait_for_timeout(200)
+        # globe games
+        async def tap_country(ll):
+            await pg.evaluate(f'__carty.setView({ll[0]},{ll[1]},3)'); await pg.wait_for_timeout(500); await tap(pg,0,0); await pg.wait_for_timeout(350)
+        await pg.evaluate("document.getElementById('mysBtn').click()"); await pg.wait_for_timeout(1200)
+        await tap_country([2.35,47.5]); await snap(pg,'mystery')
+        g1=await pg.evaluate('__carty.S.guesses.length'); ok('mystery country takes a guess and shades it', g1==1 and 'France' in await pg.text_content('#miniT'), await pg.text_content('#miniT'))
+        await tap_country(await pg.evaluate('__carty.S.cur.ll')); await pg.wait_for_timeout(500)
+        if not await pg.is_visible('#res'): await pg.click('#miniGiveUp'); await pg.wait_for_timeout(500)
+        ok('mystery country ends with a result', await pg.is_visible('#res')); await pg.click('#next'); await pg.wait_for_timeout(500)
+        ok('mystery summary lists the guesses', await pg.is_visible('#sum') and await pg.locator('#list li').count()>=1); await pg.click('#sumHome'); await pg.wait_for_timeout(600)
+        await pg.evaluate("document.getElementById('runBtn').click()"); await pg.wait_for_timeout(1200); await snap(pg,'run')
+        path=await pg.evaluate('''(() => { const a=__carty.adj, S=__carty.S, from=S.from.atlas, to=S.cur.atlas, prev={[from]:null}, q=[from];
+          for (let i=0;i<q.length&&!(to in prev);i++) for (const n of a[q[i]]) if(!(n in prev)){prev[n]=q[i];q.push(n);}
+          const p=[]; for(let x=to;x!=null;x=prev[x]) p.unshift(x); return p.slice(1).map(n=>__carty.info(n).ll); })()''')
+        ok('border run sets a reachable goal', 3<=len(path)<=6 and '→' in await pg.text_content('#ask'), await pg.text_content('#ask'))
+        for ll in path: await tap_country(ll)
+        if not await pg.is_visible('#res'): await pg.click('#miniGiveUp'); await pg.wait_for_timeout(500)
+        ok('border run ends with a result', await pg.is_visible('#res'), await pg.text_content('#resT')); await snap(pg,'run_done'); await pg.click('#next'); await pg.wait_for_timeout(500); await pg.click('#sumHome'); await pg.wait_for_timeout(600)
         # history games
         await pg.evaluate("document.getElementById('histBtn').click()"); await pg.wait_for_timeout(1200); await snap(pg,'hist_ask')
         clue=await pg.text_content('#idleText')
@@ -147,6 +192,8 @@ async def main():
         # progress
         await pg.click('#tab-progress'); await pg.wait_for_timeout(1500); await snap(pg,'progress')
         ok('progress tab shows mastery and a chart', await pg.is_visible('#prog') and await pg.locator('.recharts-surface').count()>=1)
+        html=urllib.request.urlopen(B).read().decode(); man=urllib.request.urlopen(B.replace('index.html','manifest.webmanifest')).status; og=urllib.request.urlopen(B.replace('index.html','og.jpg')).status
+        ok('link preview tags, icon and manifest are in place', 'og:image' in html and 'apple-touch-icon' in html and man==200 and og==200)
         ok('no script errors', not errs, str(errs[:3]))
         # imagery service unreachable: the app must carry on with its built-in imagery
         cx2=await b.new_context(viewport={'width':390,'height':760},device_scale_factor=2,has_touch=True); pg4=await cx2.new_page(); e4=[]
