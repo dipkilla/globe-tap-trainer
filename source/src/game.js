@@ -12,7 +12,7 @@ import reliefUrl from './assets/relief.jpg';
 // Carty G (Cartography & Geography). Data tables live in data.js; map outlines in world110.json (fast) and world50.json (detailed).
 const LIVE_URL = 'https://dipkilla.github.io/globe-tap-trainer/';
 const KM = 6371;
-const VERSION = '13';
+const VERSION = '14';
 const LAND = ['#ecdcae', '#e3c99a', '#f1d3b8', '#d9d3c1', '#cdbf9f'];
 const COL = {good: '#22b565', warn: '#f59e0b', bad: '#ef4d4d', accent: '#ff8a3d'};
 const VIEW = {AF: [[20, 3], 1.4], AS: [[90, 30], 1.3], EU: [[15, 52], 2.4], NA: [[-98, 40], 1.4], SA: [[-60, -18], 1.5], OC: [[145, -25], 1.6]};
@@ -107,6 +107,7 @@ precision highp float;
 precision mediump float;
 #endif
 uniform vec2 c; uniform float r; uniform vec2 rot; uniform sampler2D t; uniform sampler2D n;
+uniform sampler2D dt; uniform vec4 dr; uniform float dOn;   // close-up imagery for the area on screen
 float hash(vec3 p){ p=fract(p*0.3183099+0.1); p*=17.0; return fract(p.x*p.y*p.z*(p.x+p.y+p.z)); }
 float noise(vec3 x){
   vec3 i=floor(x), f=fract(x); f=f*f*(3.0-2.0*f);
@@ -133,6 +134,14 @@ void main(){
     float fb=(noise(P*140.0)-0.5)*w1*0.5+(noise(P*300.0)-0.5)*w2*0.32+(noise(P*650.0)-0.5)*w3*0.22;
     shade+=fb*(0.07+0.40*rough);
   }
+  if(dOn>0.5){
+    vec2 k=(vec2(fract(uv.x),uv.y)-dr.xy)/dr.zw;
+    if(k.x>0.0&&k.x<1.0&&k.y>0.0&&k.y<1.0){
+      vec4 dc=texture2D(dt,k); vec2 e=min(k,1.0-k);
+      float da=dc.a*smoothstep(0.0,0.02,min(e.x,e.y));
+      col=mix(col,dc.rgb,da); shade=mix(shade,1.0+(shade-1.0)*0.3,da);   // real detail replaces the synthetic relief
+    }
+  }
   col=pow(col,vec3(0.82))*1.13;
   gl_FragColor=vec4(col*clamp(shade,0.5,1.45),1.0);
 }`;
@@ -152,8 +161,9 @@ function initTerrain() {
   gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
   gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
   const a = gl.getAttribLocation(prog, 'a'); gl.enableVertexAttribArray(a); gl.vertexAttribPointer(a, 2, gl.FLOAT, false, 0, 0);
-  glU = {c: gl.getUniformLocation(prog, 'c'), r: gl.getUniformLocation(prog, 'r'), rot: gl.getUniformLocation(prog, 'rot')};
-  gl.uniform1i(gl.getUniformLocation(prog, 't'), 0); gl.uniform1i(gl.getUniformLocation(prog, 'n'), 1);
+  glU = {c: gl.getUniformLocation(prog, 'c'), r: gl.getUniformLocation(prog, 'r'), rot: gl.getUniformLocation(prog, 'rot'), dr: gl.getUniformLocation(prog, 'dr'), dOn: gl.getUniformLocation(prog, 'dOn')};
+  gl.uniform1i(gl.getUniformLocation(prog, 't'), 0); gl.uniform1i(gl.getUniformLocation(prog, 'n'), 1); gl.uniform1i(gl.getUniformLocation(prog, 'dt'), 2);
+  detTex = null; detShown = null; detKey = '';
   let left = 2;
   const tex = (unit, url) => {
     const img = new Image();
@@ -176,7 +186,66 @@ function drawTerrain(cx, cy, sc) {
   gl.viewport(0, 0, glc.width, glc.height);
   gl.uniform2f(glU.c, cx * dpr, (H - cy) * dpr); gl.uniform1f(glU.r, sc * dpr);
   gl.uniform2f(glU.rot, -rot[0] * Math.PI / 180, -rot[1] * Math.PI / 180);
+  const d = detShown && zoom >= 2.2 ? detShown : null;
+  gl.uniform1f(glU.dOn, d ? 1 : 0); if (d) gl.uniform4f(glU.dr, d[0], d[1], d[2], d[3]);
   gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+}
+
+// ---------- Close-up imagery ----------
+// When zoomed in, satellite tiles for just the area on screen are fetched from NASA's open GIBS service
+// (Blue Marble, about 500 m per pixel), stitched into one texture and laid over the base globe.
+// If the tiles cannot be reached the base imagery simply stays.
+const TILE_URL = 'https://gibs.earthdata.nasa.gov/wmts/epsg4326/best/BlueMarble_ShadedRelief_Bathymetry/default/2004-08-01/500m/';
+const tiles = new Map();
+let tileFails = 0, detKey = '', detPlan = null, detTex = null, detShown = null, detCanvas = null, detTimer = 0;
+function planDetail(sc) {
+  if (!glReady || tileFails > 8 || zoom < 2.4) return;
+  const deg = 180 / Math.PI, latC = clamp(-rot[1], -89, 89), lonC = wrap(-rot[0]);
+  const latHalf = Math.asin(Math.min(1, (H / 2 + 40) / sc)) * deg, latN = Math.min(89.9, latC + latHalf), latS = Math.max(-89.9, latC - latHalf);
+  const lonHalf = Math.min(175, Math.asin(Math.min(1, (W / 2 + 40) / sc)) * deg / Math.max(0.15, Math.cos(Math.max(Math.abs(latN), Math.abs(latS)) / deg)));
+  let z = clamp(Math.ceil(Math.log2(sc * dpr / deg * 0.9 / (512 / 288))), 2, 7), plan = null;
+  for (; z >= 2; z--) {                // tile size is 288 degrees at level 0 and halves with each level
+    const span = 288 / 2 ** z, maxC = Math.ceil(360 / span) - 1, maxR = Math.ceil(180 / span) - 1;
+    const c0 = clamp(Math.floor((lonC - lonHalf + 180) / span), 0, maxC), c1 = clamp(Math.floor((lonC + lonHalf + 180) / span), 0, maxC);
+    const r0 = clamp(Math.floor((90 - latN) / span), 0, maxR), r1 = clamp(Math.floor((90 - latS) / span), 0, maxR);
+    plan = {z, span, c0, r0, nc: c1 - c0 + 1, nr: r1 - r0 + 1};
+    if (plan.nc <= 6 && plan.nr <= 7 && plan.nc * plan.nr <= 30) break;
+  }
+  const key = [plan.z, plan.c0, plan.r0, plan.nc, plan.nr].join('.');
+  if (key === detKey) return;
+  detKey = key; detPlan = plan;
+  for (let r = plan.r0; r < plan.r0 + plan.nr; r++) for (let c = plan.c0; c < plan.c0 + plan.nc; c++) {
+    const id = `${plan.z}/${r}/${c}`;
+    if (tiles.has(id)) continue;
+    const img = new Image(), t = {img, ok: false}; tiles.set(id, t);
+    img.crossOrigin = 'anonymous';
+    img.onload = () => { t.ok = true; tileFails = 0; queueStitch(); };
+    img.onerror = () => { tiles.delete(id); tileFails++; };
+    img.src = TILE_URL + id + '.jpeg';
+  }
+  if (tiles.size > 72) {               // forget tiles that are no longer on screen
+    for (const id of [...tiles.keys()]) { if (tiles.size <= 48) break; const [tz, tr, tc] = id.split('/').map(Number); if (tz !== plan.z || tr < plan.r0 || tr >= plan.r0 + plan.nr || tc < plan.c0 || tc >= plan.c0 + plan.nc) { tiles.get(id).img.src = ''; tiles.delete(id); } }
+  }
+  queueStitch();
+}
+function queueStitch() { clearTimeout(detTimer); detTimer = setTimeout(stitch, 120); }
+function stitch() {
+  const p = detPlan; if (!p || !gl || !glReady) return;
+  if (!detCanvas) detCanvas = document.createElement('canvas');
+  const cw = p.nc * 512, ch = p.nr * 512;
+  if (detCanvas.width !== cw || detCanvas.height !== ch) { detCanvas.width = cw; detCanvas.height = ch; }
+  const g = detCanvas.getContext('2d'); g.clearRect(0, 0, cw, ch);
+  let n = 0;
+  for (let r = 0; r < p.nr; r++) for (let c = 0; c < p.nc; c++) { const t = tiles.get(`${p.z}/${p.r0 + r}/${p.c0 + c}`); if (t && t.ok) { g.drawImage(t.img, c * 512, r * 512, 512, 512); n++; } }
+  if (!n) return;
+  try {
+    gl.activeTexture(gl.TEXTURE2);
+    if (!detTex) { detTex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, detTex); for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v); }
+    else gl.bindTexture(gl.TEXTURE_2D, detTex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, detCanvas);
+  } catch (e) { tileFails = 99; return; }   // a browser that refuses the cross-site image: keep the base imagery
+  detShown = [p.c0 * p.span / 360, p.r0 * p.span / 180, p.nc * p.span / 360, p.nr * p.span / 180, n];
+  invalidate();
 }
 function syncTopo() { emit(); }
 function setTopo(on) { set.topo = on; saveSet(); syncTopo(); if (on) { if (gl === null) initTerrain(); if (!glReady && gl) toast('Loading terrain…', 1500); } invalidate(); }
@@ -269,7 +338,7 @@ function render(now, moving) {
   }
   if (ex && ex.atlas) hl[ex.atlas] = COL.accent;
   const topo = set.topo && glReady;
-  glc.hidden = !topo; if (topo) drawTerrain(cx, cy, sc);
+  glc.hidden = !topo; if (topo) { if (!moving) planDetail(sc); drawTerrain(cx, cy, sc); }
   const marked = [], centre = [-rot[0], -rot[1]], D = Math.hypot(W, H) / 2, seen = D >= sc ? Math.PI / 2 : Math.asin(D / sc);
   const shown = L.feats.filter(f => d3.geoDistance(f._c, centre) <= seen + f._r), edge = zoom >= 4 ? 1.1 : zoom >= 2 ? 0.9 : 0.7;
   ctx.lineJoin = 'round';
@@ -908,4 +977,4 @@ export function boot() {
   });
 }
 // test and debugging hooks
-window.__carty = {get S() { return S; }, set, scoreFor, ui, get gl() { return !!gl; }, get glReady() { return glReady; }, get glHidden() { return glc ? glc.hidden : true; }, get incoming() { return incoming; }, get fine() { return !!fine; }, renderMs(m) { const a = performance.now(); for (let i = 0; i < 5; i++) render(a, m); return (performance.now() - a) / 5; }, setView(lon, lat, z) { rot = [-lon, -lat, 0]; zoom = z; invalidate(); }};
+window.__carty = {get S() { return S; }, set, scoreFor, ui, get gl() { return !!gl; }, get glReady() { return glReady; }, get glHidden() { return glc ? glc.hidden : true; }, get incoming() { return incoming; }, get fine() { return !!fine; }, get detail() { return detShown ? {level: detPlan && detPlan.z, tiles: detShown[4]} : null; }, renderMs(m) { const a = performance.now(); for (let i = 0; i < 5; i++) render(a, m); return (performance.now() - a) / 5; }, setView(lon, lat, z) { rot = [-lon, -lat, 0]; zoom = z; invalidate(); }};

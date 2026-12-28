@@ -1,6 +1,7 @@
 import asyncio, sys, urllib.parse, io
 from playwright.async_api import async_playwright
 from PIL import Image, ImageChops, ImageStat
+from tileroute import tile_route
 import http.server, threading, functools
 class Q(http.server.SimpleHTTPRequestHandler):
     def log_message(self,*a): pass
@@ -18,7 +19,7 @@ async def main():
             pg.on('pageerror',lambda e:errs.append(str(e))); pg.on('console',lambda m:errs.append(m.text) if m.type=='error' and 'sms' not in m.text and 'scheme' not in m.text else None)
         async def page(url):
             cx=await b.new_context(viewport={'width':390,'height':760},device_scale_factor=2,has_touch=True)
-            pg=await cx.new_page(); watch(pg); await pg.goto(url); await pg.wait_for_timeout(2000); return pg
+            pg=await cx.new_page(); watch(pg); await pg.route('**gibs.earthdata.nasa.gov/**',tile_route); await pg.goto(url); await pg.wait_for_timeout(2000); return pg
         n=[0]
         async def snap(pg,name):
             if SHOTS: await pg.screenshot(path=f'v9_{name}.png')
@@ -39,7 +40,7 @@ async def main():
         ok('scoring drops evenly with distance', sc==[100,90,80,70,50,20,0,0], str(sc))
         a=await shot(pg)
         await pg.click('#settingsBtn'); await pg.wait_for_timeout(400); await snap(pg,'settings')
-        ok('settings open, version shown', 'Version 13' in await pg.text_content('#ver'))
+        ok('settings open, version shown', 'Version 14' in await pg.text_content('#ver'))
         t0=await pg.evaluate('__carty.set.topo')
         await pg.click('label:has(#tTopo)'); await pg.wait_for_timeout(2200); await pg.click('#settingsDone'); await pg.wait_for_timeout(500)
         st=await pg.evaluate('[__carty.gl,__carty.glReady,__carty.set.topo,__carty.glHidden]')
@@ -134,12 +135,25 @@ async def main():
         ok('explore search is never blank', await pg.locator('#results button').count()>=3)
         await pg.evaluate('__carty.setView(24,38,8)'); await pg.wait_for_timeout(2500)
         ok('close-up map detail loads when zoomed in', await pg.evaluate('__carty.fine')); await snap(pg,'zoomed')
+        if st[0]:
+            if not await pg.evaluate('__carty.set.topo'): await pg.click('#topoBtn')
+            det=None
+            for k in range(25):
+                await pg.wait_for_timeout(600); det=await pg.evaluate('__carty.detail')
+                if det and det['tiles']>=4: break
+            ok('close-up satellite imagery loads from NASA when zoomed in', bool(det) and det['tiles']>=4, str(det)); await pg.wait_for_timeout(800); await snap(pg,'satellite')
         await pg.fill('#search','everest'); await pg.wait_for_timeout(250); await pg.locator('#results button').first.click(); await pg.wait_for_timeout(1500); await snap(pg,'explore')
         ok('explore search', 'Everest' in await pg.text_content('#ask'))
         # progress
         await pg.click('#tab-progress'); await pg.wait_for_timeout(1500); await snap(pg,'progress')
         ok('progress tab shows mastery and a chart', await pg.is_visible('#prog') and await pg.locator('.recharts-surface').count()>=1)
         ok('no script errors', not errs, str(errs[:3]))
+        # imagery service unreachable: the app must carry on with its built-in imagery
+        cx2=await b.new_context(viewport={'width':390,'height':760},device_scale_factor=2,has_touch=True); pg4=await cx2.new_page(); e4=[]
+        pg4.on('pageerror',lambda e:e4.append(str(e))); await pg4.route('**gibs.earthdata.nasa.gov/**',lambda r: r.abort())
+        await pg4.goto(B); await pg4.wait_for_timeout(2500); await pg4.click('#tab-explore'); await pg4.wait_for_timeout(500)
+        await pg4.evaluate('__carty.setView(30,26,10)'); await pg4.wait_for_timeout(3000)
+        ok('works without the imagery service', not e4 and await pg4.evaluate('__carty.detail===null') and (not st[0] or await pg4.evaluate('__carty.glReady && !__carty.glHidden')), str(e4[:2]))
         await b.close()
     bad=[r for r in res if not r[1]]; print(f'{ENG}: {len(res)-len(bad)}/{len(res)} passed'); sys.exit(1 if bad else 0)
 asyncio.run(main())

@@ -257,6 +257,7 @@ export function Settings({ close }) {
         <Toggle id="tMiles" label="Distances in miles" checked={!!s.miles} onChange={v => G.setSetting('miles', v)} />
       </div>
       <div id="ver" className="mt-4 text-cap normal-case tracking-normal text-ink/40">Carty G · Version {G.VERSION}</div>
+      <div className="mt-1 text-cap normal-case tracking-normal text-ink/40">Satellite imagery: NASA Blue Marble, with close-ups from NASA's Global Imagery Browse Services (GIBS).</div>
     </Modal>
   );
 }
