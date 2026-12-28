@@ -2,7 +2,7 @@
 // The React interface reads the shared `ui` object from store.js and calls the functions exported here.
 import * as d3 from 'd3-geo';
 import * as topojson from 'topojson-client';
-import { COUNTRY_ROWS, CITY_ROWS, PLACE_ROWS, REGION } from './data.js';
+import { COUNTRY_ROWS, CITY_ROWS, PLACE_ROWS, EVENT_ROWS, REGION } from './data.js';
 import { ui, emit } from './store.js';
 import world110Url from './assets/world110.json?url';
 import world50Url from './assets/world50.json?url';
@@ -11,7 +11,7 @@ import terrainUrl from './assets/terrain.jpg';
 // Carty G (Cartography & Geography). Data tables live in data.js; map outlines in world110.json (fast) and world50.json (detailed).
 const LIVE_URL = 'https://dipkilla.github.io/globe-tap-trainer/';
 const KM = 6371;
-const VERSION = '10';
+const VERSION = '11';
 const LAND = ['#ecdcae', '#e3c99a', '#f1d3b8', '#d9d3c1', '#cdbf9f'];
 const COL = {good: '#22b565', warn: '#f59e0b', bad: '#ef4d4d', accent: '#ff8a3d'};
 const VIEW = {AF: [[20, 3], 1.4], AS: [[90, 30], 1.3], EU: [[15, 52], 2.4], NA: [[-98, 40], 1.4], SA: [[-60, -18], 1.5], OC: [[145, -25], 1.6]};
@@ -40,6 +40,10 @@ CITY_ROWS.trim().split('\n').forEach(r => {
 PLACE_ROWS.trim().split('\n').forEach(r => {
   const [name, country, reg, lat, lon, fact] = r.split('|');
   places.push({k: 'l:' + name, type: 'place', name, sub: country, region: reg, ll: [+lon, +lat], fact});
+});
+const events = EVENT_ROWS.trim().split('\n').map(r => {
+  const [title, place, reg, lat, lon, year, when, clue, punch] = r.split('|');
+  return {k: 'h:' + title, type: 'event', name: place, title, region: reg, ll: [+lon, +lat], year: +year, when, clue, punch};
 });
 const avg = it => { const h = hist[it.k]; return h ? h[1] / h[0] : null; };
 
@@ -504,7 +508,7 @@ function hudMeta() {
   };
 }
 function ask() {
-  const it = S.cur = S.queue[S.i];
+  const q = S.queue[S.i], it = S.cur = S.kind === 'first' ? q.first : q;
   S.phase = 'ask'; S.tap = S.hitName = S.near = null; S.km = 0; S.hint = false; reveal = null;
   S.turn = 0; S.taps = []; hudMeta();
   if (S.kind === 'name') {
@@ -512,10 +516,16 @@ function ask() {
     const same = countryPool().filter(c => c !== it && c.region === it.region && (it.tiny || !c.tiny));
     S.options = [it, ...pick(same, 3)].sort(() => Math.random() - .5);
     ui.opts = S.options.map(c => ({name: c.name, cls: '', disabled: false}));
-    show('opts'); fly(it.ll, fitZoom(it));
+    ui.optsWide = false; show('opts'); fly(it.ll, fitZoom(it));
+  } else if (S.kind === 'first') {
+    ui.ask = {pre: 'Which came first?', name: '', sub: ''};
+    S.options = q.pair;
+    ui.opts = S.options.map(o => ({name: o.title, cls: '', disabled: false, note: ''}));
+    ui.optsWide = true; show('opts'); fly([-rot[0], -rot[1]], 1);
   } else {
-    ui.ask = {pre: 'Tap on', name: it.name, sub: it.type === 'city' ? it.sub : ''};
-    ui.idleText = it.type === 'country' ? 'Spin the globe and tap the country.' : 'Spin the globe and tap as close as you can.';
+    ui.clue = it.type === 'event';
+    ui.ask = ui.clue ? {pre: 'Where did this go wrong?', name: '', sub: ''} : {pre: 'Tap on', name: it.name, sub: it.type === 'city' ? it.sub : ''};
+    ui.idleText = ui.clue ? it.clue : it.type === 'country' ? 'Spin the globe and tap the country.' : 'Spin the globe and tap as close as you can.';
     ui.hintDisabled = false; ui.hintHidden = !!(S.sides || S.ch); show('idle');
     const v = VIEW[set.region]; if (S.regionView && v) fly(v[0], v[1]); else fly([-rot[0], -rot[1]], 1);
   }
@@ -536,7 +546,7 @@ function evalTap(it, ll) {
     const hit = countryAt(ll); hitName = hit ? hit.properties.name : null;
     if (hitName === it.atlas) km = 0;
     else { const n = nearestOn(featOf(it), ll); km = n.km < 25 ? 0 : n.km; near = km ? n.pt : null; }
-  } else { km = d3.geoDistance(ll, it.ll) * KM; if (km < 20) km = 0; }
+  } else { km = d3.geoDistance(ll, it.ll) * KM; if (km < (it.type === 'event' ? 60 : 20)) km = 0; }
   return {ll, km, near, hitName, pts: scoreFor(km)};
 }
 export function lockIn() {
@@ -574,18 +584,22 @@ export function ready() {
   S.phase = 'ask'; hudMeta(); show('idle'); toast(S.sides[S.turn].name + ', your turn', 1800); fly([-rot[0], -rot[1]], 1);
 }
 export function answerName(i) {
-  if (!S || S.phase !== 'ask' || S.kind !== 'name') return;
-  const c = S.options[i];
-  ui.opts = S.options.map((o, j) => ({name: o.name, disabled: true, cls: o === S.cur ? 'ok' : (j === i ? 'no' : '')}));
+  if (!S || S.phase !== 'ask' || (S.kind !== 'name' && S.kind !== 'first')) return;
+  const c = S.options[i], first = S.kind === 'first';
+  ui.opts = S.options.map((o, j) => ({name: first ? o.title : o.name, note: first ? o.when : '', disabled: true, cls: o === S.cur ? 'ok' : (j === i ? 'no' : '')}));
   finish(c === S.cur ? 100 : 0, 0);
 }
 function finish(pts, km) {
   const it = S.cur;
   S.phase = 'reveal'; S.pts = pts; S.km = km; S.total += pts; S.log.push({it, pts, km});
-  const h = hist[it.k] || (hist[it.k] = [0, 0]); h[0]++; h[1] += pts; save('gtt-hist', hist);
+  if (S.kind !== 'first') { const h = hist[it.k] || (hist[it.k] = [0, 0]); h[0]++; h[1] += pts; save('gtt-hist', hist); }
   hudMeta();
   let title, sub, fact = '', cheer;
-  if (S.kind === 'name') {
+  if (S.kind === 'first') {
+    title = pts ? 'Correct!' : 'Not quite';
+    cheer = pts ? 'History degree not wasted.' : 'Time is confusing. So were they.';
+    sub = `${it.title} · ${it.when}`; fact = it.punch;
+  } else if (S.kind === 'name') {
     title = pts ? 'Correct!' : 'It was ' + it.name;
     cheer = pts ? 'Nice eye.' : 'It will stick next time.';
     sub = (it.cap ? `Capital: ${it.cap} · ` : '') + REGION[it.region];
@@ -597,12 +611,16 @@ function finish(pts, km) {
       const other = S.hitName && S.hitName !== it.atlas ? (infoByAtlas[S.hitName] ? infoByAtlas[S.hitName].name : S.hitName) : '';
       sub = other ? `You tapped ${other}.` : km ? 'You landed in open water.' : it.cap ? `Capital: ${it.cap}` : REGION[it.region];
       if (km && it.cap) fact = `${it.name}: capital ${it.cap}. ${dir}`;
+    } else if (it.type === 'event') {
+      sub = `${it.title} · ${it.when}`; fact = it.punch + (dir ? ' ' + dir : '');
+      cheer = pts >= 95 ? 'You were clearly there.' : pts >= 80 ? 'Close enough for a historian.' : pts >= 50 ? 'Right empire, wrong province.' : pts >= 20 ? 'Maps were worse back then too.' : 'Confidently wrong. Very historical.';
     } else if (it.type === 'city') { sub = `${it.name}, ${it.sub}`; fact = dir; }
     else { sub = it.sub; fact = it.fact + (dir ? ' ' + dir : ''); }
     if (S.hint) fact = (fact ? fact + ' ' : '') + 'Hint used: 75% of the points.';
   }
   ui.res = {key: (ui.res ? ui.res.key : 0) + 1, pts, tier: tierOf(pts), title, cheer, sub, fact, next: S.i + 1 < S.queue.length ? 'Next' : 'Results', peak: pts >= 95};
   if (S.kind === 'name') { show('opts', 'res'); emit(); invalidate(); return; }
+  if (S.kind === 'first') { show('opts', 'res'); emit(); reveal = {t0: performance.now(), dur: 600}; fly(it.ll, 3); return; }
   show('res'); emit();
   revealFly(it, km);
 }
@@ -672,17 +690,17 @@ function summary() {
   ui.summary = {
     kind: 'solo', eyebrow: `${S.ch ? 'Challenge · ' : ''}${S.label} · ${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`,
     total: S.total, max, pct,
-    verdict: ch ? ch.line : pct >= .9 ? 'Sharp. You know these cold.' : pct >= .7 ? 'Solid work. A few spots to tighten up.' : pct >= .45 ? 'Getting there. Run the misses again.' : 'Tough round. Every miss is one you will remember.',
+    verdict: ch ? ch.line : S.history ? (pct >= .9 ? 'Suspiciously good. Were you there?' : pct >= .7 ? 'Solid. Those who learn history get to watch everyone else repeat it.' : pct >= .45 ? 'Not bad. History is mostly other people\'s mistakes anyway.' : 'Rough. On the bright side, nobody lost an empire.') : pct >= .9 ? 'Sharp. You know these cold.' : pct >= .7 ? 'Solid work. A few spots to tighten up.' : pct >= .45 ? 'Getting there. Run the misses again.' : 'Tough round. Every miss is one you will remember.',
     nudge, board: ch ? ch.board : null,
-    rows: [...S.log].sort((a, b) => a.pts - b.pts).map(r => ({name: r.it.name, detail: r.km ? `${fmt(r.km)} off` : '', pts: r.pts, tier: tierOf(r.pts)})),
-    canRetry: !!miss.length && !S.daily && !S.ch, canAgain: !S.daily && !S.ch, againLabel: 'Play again', celebrate: pct >= .8, share,
+    rows: [...S.log].sort((a, b) => a.pts - b.pts).map(r => ({name: r.it.title || r.it.name, detail: r.km ? `${fmt(r.km)} off` : S.kind === 'first' ? r.it.when : '', pts: r.pts, tier: tierOf(r.pts)})),
+    canRetry: !!miss.length && !S.daily && !S.ch && S.kind !== 'first', canAgain: !S.daily && !S.ch, againLabel: 'Play again', celebrate: pct >= .8, share,
   };
   emit();
 }
-export function retryMisses() { const miss = S.log.filter(r => r.pts < 75).map(r => r.it); startSession(S.kind, miss, 'Retry'); }
+export function retryMisses() { const miss = S.log.filter(r => r.pts < 75).map(r => r.it); startSession(S.kind, miss, 'Retry', S.history ? {history: true} : null); }
 export function again() {
   const s = S;
-  if (s.sides) startPP(s.sides.map(x => x.name)); else if (s.kind === 'name') startName();
+  if (s.sides) startPP(s.sides.map(x => x.name)); else if (s.kind === 'first') startFirst(); else if (s.history) startHistory(); else if (s.kind === 'name') startName();
   else if (s.label === 'Retry' || s.label === 'Weak spots') startSession('tap', pick(s.queue, s.queue.length), s.label); else startPractice();
 }
 export function goHome() { setScreen('home'); }
@@ -691,6 +709,16 @@ export function goHome() { setScreen('home'); }
 export function startDaily() { startSession('tap', dailyItems(), 'Daily', {daily: true}); }
 export function startPractice() { startSession('tap', pick(pool(set.cat, set.region), set.rounds), catLabel(set.cat, set.region), {regionView: set.region !== 'ALL'}); }
 export function startName() { startSession('name', pick(countryPool().filter(c => set.region === 'ALL' || c.region === set.region), set.rounds), 'Name it'); }
+export function startHistory() { startSession('tap', pick(events, set.rounds), "History's bad ideas", {history: true}); }
+export function startFirst() {         // two events, pick the earlier one
+  const queue = [];
+  for (let guard = 0; queue.length < set.rounds && guard < 500; guard++) {
+    const a = events[Math.floor(Math.random() * events.length)], b = events[Math.floor(Math.random() * events.length)];
+    if (a === b || Math.abs(a.year - b.year) < 8 || queue.some(q => q.pair.includes(a) && q.pair.includes(b))) continue;
+    queue.push({pair: [a, b], first: a.year < b.year ? a : b});
+  }
+  startSession('first', queue, 'Which came first?', {history: true});
+}
 export function startWeak() { startSession('tap', weakItems().slice(0, set.rounds), 'Weak spots'); }
 export function setSetting(key, val) {
   if (key === 'topo') return setTopo(val);

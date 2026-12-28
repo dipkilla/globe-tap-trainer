@@ -1,6 +1,6 @@
 // Home tabs: Play, Friends and Progress. Each tab leads with its one primary action.
 import React, { Suspense, lazy, useState } from 'react';
-import { Flag, Landmark, Building2, MountainSnow, Shuffle, ChevronRight, Crosshair, CircleHelp, MessageSquare, Users, Sparkles, Flame, Hand, MapPin, Target, Copy, Send, Globe } from 'lucide-react';
+import { Flag, Landmark, Building2, MountainSnow, Shuffle, ChevronRight, Crosshair, CircleHelp, MessageSquare, Users, Sparkles, Flame, Hand, MapPin, Target, Copy, Send, Globe, ScrollText, Hourglass } from 'lucide-react';
 import { Button, Card, Eyebrow, Board } from './ui.jsx';
 import * as G from './game.js';
 
@@ -121,6 +121,13 @@ function PlayTab({ h }) {
         <div>
           <Eyebrow className="mb-2">Practice</Eyebrow>
           <PracticePicker />
+        </div>
+        <div>
+          <Eyebrow className="mb-1">History, honestly</Eyebrow>
+          <div className="divide-y divide-ink/5">
+            <Row id="histBtn" Icon={ScrollText} title="History's bad ideas" note="Pin where a famous plan fell apart." onClick={G.startHistory} />
+            <Row id="firstBtn" Icon={Hourglass} title="Which came first?" note="Two events. One was earlier. Probably." onClick={G.startFirst} />
+          </div>
         </div>
         <div className="divide-y divide-ink/5">
           <Row id="nameBtn" Icon={CircleHelp} title="Name the country" note="A country lights up. Pick its name." onClick={G.startName} />

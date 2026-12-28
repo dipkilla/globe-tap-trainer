@@ -39,7 +39,7 @@ async def main():
         ok('scoring drops evenly with distance', sc==[100,90,80,70,50,20,0,0], str(sc))
         a=await shot(pg)
         await pg.click('#settingsBtn'); await pg.wait_for_timeout(400); await snap(pg,'settings')
-        ok('settings open, version shown', 'Version 10' in await pg.text_content('#ver'))
+        ok('settings open, version shown', 'Version 11' in await pg.text_content('#ver'))
         await pg.click('label:has(#tTopo)'); await pg.wait_for_timeout(2200); await pg.click('#settingsDone'); await pg.wait_for_timeout(500)
         st=await pg.evaluate('[__carty.gl,__carty.glReady,__carty.set.topo,__carty.glHidden]')
         if st[0]:
@@ -96,6 +96,22 @@ async def main():
         ok('daily finishes with draft', await pg.is_visible('#draft') and 'Carty G Daily' in await pg.input_value('#shareOut')); await snap(pg,'dailysum')
         await pg.click('#sumHome'); await pg.wait_for_timeout(600); await snap(pg,'home_after')
         ok('home shows the finished daily and a streak', '/ 500' in await pg.text_content('#home') and await pg.is_visible('#streak'))
+        # history games
+        await pg.evaluate("document.getElementById('histBtn').click()"); await pg.wait_for_timeout(1200); await snap(pg,'hist_ask')
+        clue=await pg.text_content('#idleText')
+        ok("history's bad ideas shows a clue, not the place", 'Where did this go wrong' in await pg.text_content('#ask') and len(clue)>40, clue[:70])
+        await play(pg,5,30,'hist'); ok('history game finishes with a cynical verdict', await pg.is_visible('#sum') and len(await pg.text_content('#verdict'))>10, await pg.text_content('#verdict')); await snap(pg,'hist_sum')
+        await pg.click('#sumHome'); await pg.wait_for_timeout(600)
+        await pg.evaluate("document.getElementById('firstBtn').click()"); await pg.wait_for_timeout(1000); await snap(pg,'first_ask')
+        ok('which came first offers two events', await pg.locator('#opts button').count()==2 and 'Which came first' in await pg.text_content('#ask'))
+        for i in range(5):
+            await pg.locator('#opts button').first.click(); await pg.wait_for_timeout(1300 if i==0 else 300)
+            if i==0:
+                await snap(pg,'first_res'); t=await pg.text_content('#opts')
+                ok('answer reveals both dates and a punchline', any(ch.isdigit() for ch in t) and await pg.is_visible('#fact'), t[:90])
+            await pg.click('#next'); await pg.wait_for_timeout(500)
+        ok('which came first finishes', await pg.is_visible('#sum'))
+        await pg.click('#sumHome'); await pg.wait_for_timeout(600)
         # name it
         await pg.evaluate("document.getElementById('nameBtn').click()"); await pg.wait_for_timeout(1300); await pg.locator('#opts button').first.click(); await pg.wait_for_timeout(400); await snap(pg,'name')
         ok('name it answers', await pg.is_visible('#res'))

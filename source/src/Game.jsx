@@ -53,15 +53,18 @@ export function GameSheet({ ui }) {
   return (
     <section id="sheet" className="relative z-[1] -mt-6 flex-none min-h-[112px] flex flex-col justify-center gap-3 rounded-t-3xl bg-surface shadow-sheet px-4 pt-4 pb-[calc(16px+env(safe-area-inset-bottom))]">
       {on('idle') && (
-        <div id="idle" className="flex items-center gap-4">
-          <div id="idleText" className="flex-1 text-body text-ink/60">{ui.idleText}</div>
+        <div id="idle" className={ui.clue ? 'flex flex-col gap-3' : 'flex items-center gap-4'}>
+          <div id="idleText" className={`flex-1 text-body ${ui.clue ? 'text-ink' : 'text-ink/60'}`}>{ui.idleText}</div>
           {!ui.hintHidden && <Button kind="secondary" id="hintBtn" disabled={ui.hintDisabled} onClick={G.useHint}><Lightbulb size={18} />Hint</Button>}
         </div>
       )}
       {on('placed') && (
-        <div id="placed" className="flex items-center gap-4 animate-rise">
-          <div className="flex-1"><div className="text-body font-bold">Pin placed</div><div className="text-body text-ink/60">Tap elsewhere to move it.</div></div>
-          <Button id="lockBtn" className="flex-none min-w-[128px]" onClick={G.lockIn}>Lock in</Button>
+        <div id="placed" className="animate-rise">
+          {ui.clue && <div className="mb-3 text-body text-ink/80">{ui.idleText}</div>}
+          <div className="flex items-center gap-4">
+            <div className="flex-1"><div className="text-body font-bold">Pin placed</div><div className="text-body text-ink/60">Tap elsewhere to move it.</div></div>
+            <Button id="lockBtn" className="flex-none min-w-[128px]" onClick={G.lockIn}>Lock in</Button>
+          </div>
         </div>
       )}
       {on('pass') && (
@@ -87,10 +90,10 @@ export function GameSheet({ ui }) {
         </div>
       )}
       {on('opts') && (
-        <div id="opts" className="grid grid-cols-2 gap-2">
+        <div id="opts" className={`grid gap-2 ${ui.optsWide ? 'grid-cols-1' : 'grid-cols-2'}`}>
           {ui.opts.map((o, i) => (
             <button key={i} disabled={o.disabled} onClick={() => G.answerName(i)}
-              className={`min-h-[48px] rounded-2xl border px-2 text-body font-bold transition ${o.cls === 'ok' ? 'bg-good border-good text-[#07101f]' : o.cls === 'no' ? 'bg-bad border-bad text-[#07101f]' : 'bg-ink/5 border-ink/10 text-ink'}`}>{o.name}</button>
+              className={`min-h-[48px] rounded-2xl border px-2 text-body font-bold transition ${o.cls === 'ok' ? 'bg-good border-good text-[#07101f]' : o.cls === 'no' ? 'bg-bad border-bad text-[#07101f]' : 'bg-ink/5 border-ink/10 text-ink'}`}>{o.name}{o.note && <span className="num font-normal opacity-80"> · {o.note}</span>}</button>
           ))}
         </div>
       )}
