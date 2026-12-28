@@ -39,7 +39,7 @@ async def main():
         ok('scoring drops evenly with distance', sc==[100,90,80,70,50,20,0,0], str(sc))
         a=await shot(pg)
         await pg.click('#settingsBtn'); await pg.wait_for_timeout(400); await snap(pg,'settings')
-        ok('settings open, version shown', 'Version 9' in await pg.text_content('#ver'))
+        ok('settings open, version shown', 'Version 10' in await pg.text_content('#ver'))
         await pg.click('label:has(#tTopo)'); await pg.wait_for_timeout(2200); await pg.click('#settingsDone'); await pg.wait_for_timeout(500)
         st=await pg.evaluate('[__carty.gl,__carty.glReady,__carty.set.topo,__carty.glHidden]')
         if st[0]:
@@ -102,6 +102,8 @@ async def main():
         # explore
         await pg.click('#homeBtn'); await pg.wait_for_timeout(500); await pg.click('#tab-explore'); await pg.wait_for_timeout(500)
         ok('explore search is never blank', await pg.locator('#results button').count()>=3)
+        await pg.evaluate('__carty.setView(24,38,8)'); await pg.wait_for_timeout(2500)
+        ok('close-up map detail loads when zoomed in', await pg.evaluate('__carty.fine')); await snap(pg,'zoomed')
         await pg.fill('#search','everest'); await pg.wait_for_timeout(250); await pg.locator('#results button').first.click(); await pg.wait_for_timeout(1500); await snap(pg,'explore')
         ok('explore search', 'Everest' in await pg.text_content('#ask'))
         # progress

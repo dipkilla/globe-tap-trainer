@@ -6,11 +6,12 @@ import { COUNTRY_ROWS, CITY_ROWS, PLACE_ROWS, REGION } from './data.js';
 import { ui, emit } from './store.js';
 import world110Url from './assets/world110.json?url';
 import world50Url from './assets/world50.json?url';
+import world10Url from './assets/world10.json?url';
 import terrainUrl from './assets/terrain.jpg';
 // Carty G (Cartography & Geography). Data tables live in data.js; map outlines in world110.json (fast) and world50.json (detailed).
 const LIVE_URL = 'https://dipkilla.github.io/globe-tap-trainer/';
 const KM = 6371;
-const VERSION = '9';
+const VERSION = '10';
 const LAND = ['#ecdcae', '#e3c99a', '#f1d3b8', '#d9d3c1', '#cdbf9f'];
 const COL = {good: '#22b565', warn: '#f59e0b', bad: '#ef4d4d', accent: '#ff8a3d'};
 const VIEW = {AF: [[20, 3], 1.4], AS: [[90, 30], 1.3], EU: [[15, 52], 2.4], NA: [[-98, 40], 1.4], SA: [[-60, -18], 1.5], OC: [[145, -25], 1.6]};
@@ -45,7 +46,7 @@ const avg = it => { const h = hist[it.k]; return h ? h[1] / h[0] : null; };
 // ---------- Globe state ----------
 let cv = null, ctx = null, glc = null, stageEl = null;   // set when the React globe mounts
 let W = 0, H = 0, dpr = 1, stars = null;
-let lo = null, hi = null;                       // light and detailed map layers
+let lo = null, hi = null, fine = null, fineAsked = false;   // light, detailed and close-up map layers
 let rot = [20, -15, 0], zoom = 1;
 let flyS = null, inert = null, reveal = null;
 let screen = 'home', S = null, ex = null;
@@ -75,7 +76,7 @@ function view() {                      // on the home screen the globe sits righ
 function resize() {
   if (!cv) return;
   const r = stageEl.getBoundingClientRect();
-  W = r.width; H = r.height; dpr = Math.min(window.devicePixelRatio || 1, 2);
+  W = r.width; H = r.height; dpr = Math.min(window.devicePixelRatio || 1, 3);
   cv.width = glc.width = Math.round(W * dpr); cv.height = glc.height = Math.round(H * dpr);
   stars = document.createElement('canvas'); stars.width = cv.width; stars.height = cv.height;
   const s = stars.getContext('2d'); let seed = 7;
@@ -182,7 +183,7 @@ function drawPin(p, color) {
   ctx.restore();
 }
 function label(p, text, off) {
-  ctx.font = '700 13.5px system-ui,-apple-system,sans-serif';
+  ctx.font = '800 13.5px "Nunito Variable", system-ui, -apple-system, sans-serif';
   const w = ctx.measureText(text).width + 16, h = 24;
   let x = clamp(p[0] - w / 2, 6, W - w - 6), y = p[1] + (off == null ? 12 : off);
   if (y + h > H - 6) y = p[1] - h - 36;
@@ -198,13 +199,16 @@ function ring(ll, color) {
 }
 function render(now, moving) {
   if (!W || !lo || !ctx) return;
-  const L = (!moving && hi && zoom >= 1.5) ? hi : lo;
-  lastLow = !!hi && L === lo;
+  if (zoom >= 2.6 && hi && !fineAsked) loadFine();
+  // level of detail: close-up outlines once zoomed in and still, lighter ones while the globe is moving
+  const best = (fine && zoom >= 2.6) ? fine : (hi && zoom >= 1.5) ? hi : lo;
+  const L = moving ? (hi && zoom >= 2.6 ? hi : lo) : best;
+  lastLow = L !== best;
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, W, H);
   if (stars) ctx.drawImage(stars, 0, 0, W, H);
   const {cx, cy, r} = view(), sc = r * zoom;
-  proj.scale(sc).translate([cx, cy]).rotate(rot).precision(L === hi ? 0 : 0.5);
+  proj.scale(sc).translate([cx, cy]).rotate(rot).precision(L === lo ? 0.5 : 0).clipExtent([[-60, -60], [W + 60, H + 60]]);
 
   // atmosphere, ocean, grid
   let g = ctx.createRadialGradient(cx, cy, sc * 0.97, cx, cy, sc * 1.17);
@@ -225,9 +229,15 @@ function render(now, moving) {
   const topo = set.topo && glReady;
   glc.hidden = !topo; if (topo) drawTerrain(cx, cy, sc);
   const marked = [], centre = [-rot[0], -rot[1]], D = Math.hypot(W, H) / 2, seen = D >= sc ? Math.PI / 2 : Math.asin(D / sc);
-  ctx.lineWidth = 0.7; ctx.lineJoin = 'round';
-  for (const f of L.feats) {
-    if (d3.geoDistance(f._c, centre) > seen + f._r) continue;
+  const shown = L.feats.filter(f => d3.geoDistance(f._c, centre) <= seen + f._r), edge = zoom >= 4 ? 1.1 : zoom >= 2 ? 0.9 : 0.7;
+  ctx.lineJoin = 'round';
+  if (!moving) {                       // soft shallow-water halo along the coasts
+    ctx.beginPath(); for (const f of shown) path(f);
+    ctx.strokeStyle = 'rgba(150,210,255,.10)'; ctx.lineWidth = 9; ctx.stroke();
+    ctx.strokeStyle = 'rgba(170,225,255,.16)'; ctx.lineWidth = 4; ctx.stroke();
+  }
+  ctx.lineWidth = edge;
+  for (const f of shown) {
     const n = f.properties.name, c = hl[n], fill = c || (set.hard ? '#dccfa6' : LAND[f.properties.c]);
     ctx.beginPath(); path(f);
     if (topo) {                        // cut the land out of the ocean so the terrain shows through
@@ -241,17 +251,47 @@ function render(now, moving) {
     }
     if (c) marked.push(f);
   }
-  for (const f of marked) { ctx.beginPath(); path(f); ctx.lineWidth = 1.6; ctx.strokeStyle = '#fff'; ctx.stroke(); }
+  for (const f of marked) { ctx.beginPath(); path(f); ctx.lineWidth = 1.8; ctx.strokeStyle = '#fff'; ctx.stroke(); }
 
   // sphere shading
   g = ctx.createRadialGradient(cx - sc * .3, cy - sc * .35, sc * .15, cx, cy, sc);
   g.addColorStop(0, 'rgba(255,255,255,.10)'); g.addColorStop(.55, 'rgba(0,0,0,0)'); g.addColorStop(1, 'rgba(2,8,26,.45)');
   ctx.beginPath(); ctx.arc(cx, cy, sc, 0, 7); ctx.fillStyle = g; ctx.fill();
 
-  if (screen === 'explore') drawExplore();
+  if (screen === 'explore') drawExplore(sc, topo);
   if (S && S.cur) drawRound(now);
 }
-function drawExplore() {
+let labelOrder = null;
+function drawLabels(sc, topo) {        // country and city names, only in Explore, so quizzes never give answers away
+  const boxes = [];
+  const fits = (x, y, w, h) => { for (const b of boxes) if (x < b[0] + b[2] && x + w > b[0] && y < b[1] + b[3] && y + h > b[1]) return false; boxes.push([x, y, w, h]); return true; };
+  if (!labelOrder && hi) { countries.forEach(c => { if (featOf(c)) fitZoom(c); }); labelOrder = countries.filter(c => c._lab).sort((a, b) => b._span - a._span); }
+  ctx.textBaseline = 'middle'; ctx.lineJoin = 'round';
+  const halo = topo ? 'rgba(10,16,26,.8)' : 'rgba(255,250,235,.75)', ink = topo ? '#fff' : 'rgba(52,40,26,.92)';
+  if (zoom >= 1.8 && labelOrder) {
+    ctx.textAlign = 'center'; if ('letterSpacing' in ctx) ctx.letterSpacing = '1px';
+    for (const c of labelOrder) {
+      const px = c._span * Math.PI / 180 * sc; if (px < 46) break;
+      if (!vis(c._lab) || (ex && ex.item === c)) continue;
+      const p = proj(c._lab), size = clamp(px / 9, 10, 16), text = c.name.toUpperCase();
+      ctx.font = `800 ${size}px "Nunito Variable", system-ui, sans-serif`;
+      const w = ctx.measureText(text).width; if (w > px * 1.15 || !fits(p[0] - w / 2 - 2, p[1] - size / 2 - 2, w + 4, size + 4)) continue;
+      ctx.lineWidth = 3; ctx.strokeStyle = halo; ctx.strokeText(text, p[0], p[1]); ctx.fillStyle = ink; ctx.fillText(text, p[0], p[1]);
+    }
+    if ('letterSpacing' in ctx) ctx.letterSpacing = '0px';
+  }
+  if (zoom >= 3.5) {
+    ctx.textAlign = 'left'; ctx.font = '600 11.5px "Nunito Variable", system-ui, sans-serif';
+    for (const c of cities.concat(places)) {
+      if (!vis(c.ll) || (ex && ex.item === c)) continue;
+      const p = proj(c.ll); if (p[0] < 0 || p[0] > W || p[1] < 0 || p[1] > H) continue;
+      const w = ctx.measureText(c.name).width; if (!fits(p[0] + 6, p[1] - 8, w + 4, 16)) continue;
+      ctx.lineWidth = 3; ctx.strokeStyle = halo; ctx.strokeText(c.name, p[0] + 8, p[1]); ctx.fillStyle = ink; ctx.fillText(c.name, p[0] + 8, p[1]);
+    }
+  }
+  ctx.textAlign = 'left';
+}
+function drawExplore(sc, topo) {
   for (const c of cities) {
     if (!vis(c.ll) || (!c.capital && zoom < 1.8)) continue;
     const p = proj(c.ll);
@@ -264,6 +304,7 @@ function drawExplore() {
     ctx.beginPath(); ctx.moveTo(p[0], p[1] - 5); ctx.lineTo(p[0] + 5, p[1]); ctx.lineTo(p[0], p[1] + 5); ctx.lineTo(p[0] - 5, p[1]); ctx.closePath();
     ctx.fillStyle = COL.accent; ctx.fill(); ctx.lineWidth = 1; ctx.strokeStyle = '#fff'; ctx.stroke();
   }
+  drawLabels(sc, topo);
   if (ex && ex.item && vis(ex.item.ll)) {
     const it = ex.item, p = proj(it.ll);
     if (it.type === 'country') { if (it.tiny) ring(it.ll, COL.accent); if (it.cap) label(p, it.cap); }
@@ -362,6 +403,7 @@ function fitZoom(c) {                  // zoom that frames a country's main land
   if (g.type === 'MultiPolygon') { let ba = -1; for (const p of g.coordinates) { const poly = {type: 'Polygon', coordinates: p}, a = d3.geoArea(poly); if (a > ba) { ba = a; shape = poly; } } }
   const b = d3.geoBounds(shape); let dx = b[1][0] - b[0][0]; if (dx < 0) dx += 360;
   const span = Math.max(dx * Math.cos((b[0][1] + b[1][1]) / 2 * Math.PI / 180), b[1][1] - b[0][1], 1);
+  c._span = span; c._lab = d3.geoCentroid(shape);
   return c._z = clamp(45 / span, 1, 7);
 }
 function compass(from, to) {           // 8-point direction of `to` as seen from `from`
@@ -758,6 +800,10 @@ export function search(text) {
 
 // ---------- Boot and mounting ----------
 export { set, SMS, CATS, REGION, VERSION, setTopo };
+function loadFine() {                  // close-up outlines are fetched the first time someone zooms in
+  fineAsked = true;
+  fetch(world10Url).then(r => r.json()).then(w => { fine = prep(w); invalidate(); }).catch(() => {});
+}
 export function zoomBy(f) { fly([-rot[0], -rot[1]], zoom * f, 250); }
 export function mount(canvas, glCanvas, stage) {
   cv = canvas; glc = glCanvas; stageEl = stage; ctx = cv.getContext('2d'); path = d3.geoPath(proj, ctx);
@@ -779,4 +825,4 @@ export function boot() {
   });
 }
 // test and debugging hooks
-window.__carty = {get S() { return S; }, set, scoreFor, ui, get gl() { return !!gl; }, get glReady() { return glReady; }, get glHidden() { return glc ? glc.hidden : true; }, get incoming() { return incoming; }};
+window.__carty = {get S() { return S; }, set, scoreFor, ui, get gl() { return !!gl; }, get glReady() { return glReady; }, get glHidden() { return glc ? glc.hidden : true; }, get incoming() { return incoming; }, get fine() { return !!fine; }, renderMs(m) { const a = performance.now(); for (let i = 0; i < 5; i++) render(a, m); return (performance.now() - a) / 5; }, setView(lon, lat, z) { rot = [-lon, -lat, 0]; zoom = z; invalidate(); }};
