@@ -1,0 +1,113 @@
+import asyncio, sys, urllib.parse, io
+from playwright.async_api import async_playwright
+from PIL import Image, ImageChops, ImageStat
+import http.server, threading, functools
+class Q(http.server.SimpleHTTPRequestHandler):
+    def log_message(self,*a): pass
+PORT=int(sys.argv[2]); ENG=sys.argv[1]; SHOTS=len(sys.argv)>3
+srv=http.server.ThreadingHTTPServer(('127.0.0.1',PORT),functools.partial(Q, directory='/home/claude/globe-tap-trainer')); threading.Thread(target=srv.serve_forever,daemon=True).start()
+B=f'http://127.0.0.1:{PORT}/index.html'
+res=[]
+def ok(name,cond,info=''): res.append((name,bool(cond),info)); print(('PASS ' if cond else 'FAIL ')+name,info)
+async def main():
+    async with async_playwright() as p:
+        if ENG=='chromium': b=await p.chromium.launch(executable_path='/usr/bin/google-chrome',args=['--no-sandbox','--use-gl=angle','--use-angle=swiftshader','--enable-unsafe-swiftshader','--ignore-gpu-blocklist'])
+        else: b=await p.webkit.launch()
+        errs=[]
+        def watch(pg):
+            pg.on('pageerror',lambda e:errs.append(str(e))); pg.on('console',lambda m:errs.append(m.text) if m.type=='error' and 'sms' not in m.text and 'scheme' not in m.text else None)
+        async def page(url):
+            cx=await b.new_context(viewport={'width':390,'height':760},device_scale_factor=2,has_touch=True)
+            pg=await cx.new_page(); watch(pg); await pg.goto(url); await pg.wait_for_timeout(2000); return pg
+        n=[0]
+        async def snap(pg,name):
+            if SHOTS: await pg.screenshot(path=f'v9_{name}.png')
+        async def tap(pg,dx=0,dy=0):
+            box=await pg.locator('#map').bounding_box(); await pg.mouse.click(box['x']+box['width']/2+dx,box['y']+box['height']/2+dy)
+        async def play(pg,n,dx,shot=None):
+            for i in range(n):
+                await pg.wait_for_timeout(950); await tap(pg,dx,8*i); await pg.wait_for_timeout(200)
+                if shot and i==0: await snap(pg,shot+'_placed')
+                await pg.click('#lockBtn'); await pg.wait_for_timeout(1700 if (shot and i==0) else 500)
+                if shot and i==0: await snap(pg,shot+'_reveal')
+                await pg.click('#next')
+            await pg.wait_for_timeout(500)
+        async def shot(pg): return Image.open(io.BytesIO(await pg.screenshot(clip={'x':190,'y':70,'width':140,'height':140}))).convert('RGB')
+        pg=await page(B); await snap(pg,'home')
+        ok('loads on the Play tab', await pg.is_visible('#dailyBtn') and await pg.is_visible('#startBtn') and await pg.evaluate('__carty.ui.screen')=='home')
+        sc=await pg.evaluate('[0,500,1000,1500,2500,4000,5000,9000].map(__carty.scoreFor)')
+        ok('scoring drops evenly with distance', sc==[100,90,80,70,50,20,0,0], str(sc))
+        a=await shot(pg)
+        await pg.click('#settingsBtn'); await pg.wait_for_timeout(400); await snap(pg,'settings')
+        ok('settings open, version shown', 'Version 9' in await pg.text_content('#ver'))
+        await pg.click('label:has(#tTopo)'); await pg.wait_for_timeout(2200); await pg.click('#settingsDone'); await pg.wait_for_timeout(500)
+        st=await pg.evaluate('[__carty.gl,__carty.glReady,__carty.set.topo,__carty.glHidden]')
+        if st[0]:
+            bimg=await shot(pg); d=sum(ImageStat.Stat(ImageChops.difference(a,bimg)).mean)
+            ok('terrain on from Settings changes the globe', st[1] and st[2] and not st[3] and d>8, f'state={st} pixeldiff={d:.1f}')
+            await pg.click('#settingsBtn'); await pg.click('label:has(#tTopo)'); await pg.click('#settingsDone'); await pg.wait_for_timeout(500)
+            ok('terrain off from Settings', await pg.evaluate('!__carty.set.topo && __carty.glHidden'))
+        else: ok('terrain: WebGL missing in this test browser, app falls back', await pg.evaluate('!__carty.set.topo'), 'skipped pixel check')
+        # challenge by text
+        await pg.click('#rnds [data-v="5"]'); await pg.click('#cats [data-v=capital]'); await pg.wait_for_timeout(200)
+        await pg.click('#tab-friends'); await pg.wait_for_timeout(400); await snap(pg,'friends')
+        href0=await pg.get_attribute('#chBtn','href'); body0=urllib.parse.unquote(href0.split('body=')[1])
+        ok('Challenge by text is a ready text draft, no name needed', href0.startswith('sms:') and 'Capitals, 5 rounds' in body0 and 'Play here: https://dipkilla.github.io/globe-tap-trainer/?c=' in body0 and (await pg.input_value('#pname'))=='', body0)
+        await pg.evaluate("document.getElementById('chBtn').removeAttribute('href')")  # no Messages app in test browsers; the tap handler still runs
+        await pg.click('#chBtn'); await pg.wait_for_timeout(1200)
+        ok('after the draft opens, home offers my turn', await pg.is_visible('#incoming') and 'Your challenge is out' in await pg.text_content('#inEy'))
+        await pg.reload(); await pg.wait_for_timeout(2000)
+        ok('my pending challenge survives leaving and coming back', await pg.is_visible('#incoming') and 'Play your turn' in await pg.text_content('#acceptBtn'))
+        await pg.click('#acceptBtn'); await pg.wait_for_timeout(1000); await snap(pg,'ask')
+        if st[0]:
+            await pg.click('#topoBtn'); await pg.wait_for_timeout(1800)
+            ok('terrain on from globe button', await pg.evaluate('__carty.set.topo && __carty.glReady && !__carty.glHidden && document.getElementById("topoBtn").getAttribute("aria-pressed")==="true"')); await snap(pg,'terrain')
+            await pg.click('#topoBtn'); await pg.wait_for_timeout(300)
+            ok('terrain off from globe button', await pg.evaluate('!__carty.set.topo && __carty.glHidden'))
+        places=await pg.evaluate('__carty.S.queue.map(x=>x.name).join("|")')
+        await play(pg,5,20,'game'); await snap(pg,'summary')
+        txt=await pg.input_value('#shareOut'); href=await pg.get_attribute('#textBtn','href')
+        ok('score draft visible after my turn', await pg.is_visible('#draft') and await pg.is_visible('#textBtn') and 'I scored' in txt and '?c=' in txt, txt)
+        ok('Text it opens that draft', href.startswith('sms:') and urllib.parse.unquote(href.split('body=')[1])==txt)
+        await pg.fill('#shareOut','Edited '+txt); ok('editing draft updates Text it', urllib.parse.unquote((await pg.get_attribute('#textBtn','href')).split('body=')[1]).startswith('Edited I scored'))
+        pg2=await page(B+'?'+body0.split('?')[1])
+        ok('friend sees the challenge', await pg2.is_visible('#incoming') and "You've been challenged" in await pg2.text_content('#inEy'))
+        await pg2.click('#acceptBtn'); await pg2.wait_for_timeout(600)
+        ok('friend gets the same places', places==await pg2.evaluate('__carty.S.queue.map(x=>x.name).join("|")'), places)
+        await play(pg2,5,-60)
+        t2=await pg2.input_value('#shareOut'); ok('friend reply draft has score and link', 'I scored' in t2 and 'Friend' in urllib.parse.unquote(t2), t2)
+        pg3=await pg.context.new_page(); watch(pg3); await pg3.goto(B+'?'+t2.split('?')[1]); await pg3.wait_for_timeout(2000)
+        rows=await pg3.text_content('#inBoard')
+        ok('opening the reply shows both scores and a text button', 'Challenger' in rows and 'Friend' in rows and not await pg3.is_visible('#acceptBtn') and (await pg3.get_attribute('#inText','href')).startswith('sms:'), rows)
+        await pg3.close()
+        # pass & play
+        await pg.click('#sumHome'); await pg.wait_for_timeout(600); await pg.click('#tab-friends'); await pg.wait_for_timeout(300); await pg.click('#ppBtn'); await pg.wait_for_timeout(400); await snap(pg,'pp'); await pg.click('#ppStart'); await pg.wait_for_timeout(900)
+        for i in range(5):
+            for s in range(2):
+                await pg.wait_for_timeout(750); await tap(pg,-40+60*s,10*i); await pg.wait_for_timeout(200); await pg.click('#lockBtn'); await pg.wait_for_timeout(250)
+                if s==0: await pg.click('#readyBtn')
+            await pg.wait_for_timeout(1500 if i==0 else 400)
+            if i==0: await snap(pg,'mres')
+            await pg.click('#mnext')
+        await pg.wait_for_timeout(500); big=await pg.text_content('#big'); await snap(pg,'ppsum')
+        ok('pass & play finishes with a result and draft', ('wins' in big or 'Tie' in big) and await pg.is_visible('#draft'), big)
+        # daily
+        await pg.click('#sumHome'); await pg.wait_for_timeout(600); await pg.click('#tab-play'); await pg.wait_for_timeout(300); await pg.click('#dailyBtn'); await play(pg,5,10)
+        ok('daily finishes with draft', await pg.is_visible('#draft') and 'Carty G Daily' in await pg.input_value('#shareOut')); await snap(pg,'dailysum')
+        await pg.click('#sumHome'); await pg.wait_for_timeout(600); await snap(pg,'home_after')
+        ok('home shows the finished daily and a streak', '/ 500' in await pg.text_content('#home') and await pg.is_visible('#streak'))
+        # name it
+        await pg.evaluate("document.getElementById('nameBtn').click()"); await pg.wait_for_timeout(1300); await pg.locator('#opts button').first.click(); await pg.wait_for_timeout(400); await snap(pg,'name')
+        ok('name it answers', await pg.is_visible('#res'))
+        # explore
+        await pg.click('#homeBtn'); await pg.wait_for_timeout(500); await pg.click('#tab-explore'); await pg.wait_for_timeout(500)
+        ok('explore search is never blank', await pg.locator('#results button').count()>=3)
+        await pg.fill('#search','everest'); await pg.wait_for_timeout(250); await pg.locator('#results button').first.click(); await pg.wait_for_timeout(1500); await snap(pg,'explore')
+        ok('explore search', 'Everest' in await pg.text_content('#ask'))
+        # progress
+        await pg.click('#tab-progress'); await pg.wait_for_timeout(1500); await snap(pg,'progress')
+        ok('progress tab shows mastery and a chart', await pg.is_visible('#prog') and await pg.locator('.recharts-surface').count()>=1)
+        ok('no script errors', not errs, str(errs[:3]))
+        await b.close()
+    bad=[r for r in res if not r[1]]; print(f'{ENG}: {len(res)-len(bad)}/{len(res)} passed'); sys.exit(1 if bad else 0)
+asyncio.run(main())

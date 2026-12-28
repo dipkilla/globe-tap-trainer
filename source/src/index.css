@@ -1,0 +1,13 @@
+@import '@fontsource-variable/nunito';
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+html, body, #root { height: 100%; }
+body { margin: 0; background: #050a13; color: rgb(236 241 248); font-family: "Nunito Variable", system-ui, -apple-system, sans-serif; font-weight: 600; font-size: 15px; line-height: 22px; overflow: hidden; -webkit-tap-highlight-color: transparent; user-select: none; -webkit-user-select: none; }
+input, textarea { user-select: text; -webkit-user-select: text; }
+[hidden] { display: none !important; }
+.space { background: radial-gradient(120% 90% at 50% 35%, #0f1d33 0%, #050a13 70%); }
+.no-scrollbar { scrollbar-width: none; } .no-scrollbar::-webkit-scrollbar { display: none; }
+.num { font-variant-numeric: tabular-nums; }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }

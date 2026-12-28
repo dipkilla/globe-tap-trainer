@@ -1,0 +1,226 @@
+// In-game pieces: the prompt bar, the bottom sheet for each round state, results, and the setup sheets.
+import React, { useEffect, useState } from 'react';
+import { X, Lightbulb, Copy, Send, Trophy, Search, Home as HomeIcon, RotateCcw } from 'lucide-react';
+import { Button, Eyebrow, Modal, Confetti, CountUp, Board, Toggle } from './ui.jsx';
+import * as G from './game.js';
+
+const tierBg = { good: 'bg-good', warn: 'bg-warn', bad: 'bg-bad' };
+const tierText = { good: 'text-good', warn: 'text-warn', bad: 'text-bad' };
+
+export function Hud({ ui }) {
+  const explore = ui.screen === 'explore';
+  return (
+    <header id="hud" className="flex-none flex items-center gap-3 bg-surface px-4 pt-3 pb-3 border-b border-ink/5">
+      {!explore && <button id="homeBtn" aria-label="Leave this game" onClick={G.goHome} className="flex-none w-11 h-11 rounded-2xl bg-ink/5 grid place-items-center text-ink/80"><X size={20} /></button>}
+      <div className="flex-1 min-w-0" aria-live="polite">
+        <div className="flex justify-between gap-3">
+          <Eyebrow id="round" className="truncate">{explore ? 'Explore' : ui.hud.label}</Eyebrow>
+          {!explore && <Eyebrow id="score" className="flex-none num !text-ink">{ui.hud.score}</Eyebrow>}
+        </div>
+        <div id="ask" className="mt-1 truncate text-title font-bold">
+          {explore ? ui.exp.title : ui.ask.name
+            ? <><span className="text-ink/60 font-normal">{ui.ask.pre} </span><span className="text-accent">{ui.ask.name}</span>{ui.ask.sub && <span className="text-body text-ink/60 font-normal"> {ui.ask.sub}</span>}</>
+            : ui.ask.pre}
+        </div>
+        {!explore && <div className="mt-2 h-1 rounded-full bg-ink/10 overflow-hidden"><div className="h-full rounded-full bg-accent transition-all duration-300" style={{ width: ui.hud.progress * 100 + '%' }} /></div>}
+      </div>
+    </header>
+  );
+}
+
+function Result({ r }) {
+  return (
+    <div id="res">
+      <div className="flex items-center gap-4">
+        <div className="relative flex-none">
+          <Confetti burst={r.peak ? r.key : 0} />
+          <div key={r.key} id="pts" className={`w-16 h-16 rounded-full grid place-items-center text-title font-bold num text-[#07101f] animate-pop ${tierBg[r.tier]} ${r.peak ? 'shadow-[0_0_32px_rgb(47_191_113_/_0.7)]' : ''}`}><CountUp value={r.pts} runKey={r.key} /></div>
+        </div>
+        <div className="flex-1 min-w-0">
+          <div className={`text-cap normal-case tracking-normal font-bold ${tierText[r.tier]}`}>{r.cheer}</div>
+          <div id="resT" className="text-title font-bold truncate">{r.title}</div>
+          <div id="resS" className="text-body text-ink/60 truncate">{r.sub}</div>
+        </div>
+        <Button id="next" className="flex-none" onClick={G.nextRound}>{r.next}</Button>
+      </div>
+      {r.fact && <div id="fact" className="mt-3 pt-3 border-t border-ink/5 text-body text-ink/60">{r.fact}</div>}
+    </div>
+  );
+}
+
+export function GameSheet({ ui }) {
+  const on = id => ui.sheet.includes(id);
+  return (
+    <section id="sheet" className="relative z-[1] -mt-6 flex-none min-h-[112px] flex flex-col justify-center gap-3 rounded-t-3xl bg-surface shadow-sheet px-4 pt-4 pb-[calc(16px+env(safe-area-inset-bottom))]">
+      {on('idle') && (
+        <div id="idle" className="flex items-center gap-4">
+          <div id="idleText" className="flex-1 text-body text-ink/60">{ui.idleText}</div>
+          {!ui.hintHidden && <Button kind="secondary" id="hintBtn" disabled={ui.hintDisabled} onClick={G.useHint}><Lightbulb size={18} />Hint</Button>}
+        </div>
+      )}
+      {on('placed') && (
+        <div id="placed" className="flex items-center gap-4 animate-rise">
+          <div className="flex-1"><div className="text-body font-bold">Pin placed</div><div className="text-body text-ink/60">Tap elsewhere to move it.</div></div>
+          <Button id="lockBtn" className="flex-none min-w-[128px]" onClick={G.lockIn}>Lock in</Button>
+        </div>
+      )}
+      {on('pass') && (
+        <div id="pass" className="flex items-center gap-4 animate-rise">
+          <div className="flex-1"><div id="passT" className="text-title font-bold">Pass to {ui.passTo}</div><div className="text-body text-ink/60">Their pin is hidden. No peeking.</div></div>
+          <Button id="readyBtn" className="flex-none min-w-[112px]" onClick={G.ready}>Ready</Button>
+        </div>
+      )}
+      {on('mres') && ui.mres && (
+        <div id="mres" className="flex items-end gap-4 animate-rise">
+          <div className="flex-1 min-w-0">
+            <div id="mresT" className="text-title font-bold">{ui.mres.title}</div>
+            <ul id="mresL" className="m-0 mt-1 p-0 list-none">
+              {ui.mres.rows.map((r, i) => (
+                <li key={i} className="flex items-center justify-between gap-3 py-1 text-body">
+                  <span className="flex items-center gap-2 min-w-0"><i className="flex-none w-3 h-3 rounded-full" style={{ background: r.color }} /><span className="truncate">{r.name}</span><span className="text-ink/60 truncate">{r.detail}</span></span>
+                  <span className="num font-bold">+{r.pts}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+          <Button id="mnext" className="flex-none" onClick={G.nextRound}>{ui.mres.next}</Button>
+        </div>
+      )}
+      {on('opts') && (
+        <div id="opts" className="grid grid-cols-2 gap-2">
+          {ui.opts.map((o, i) => (
+            <button key={i} disabled={o.disabled} onClick={() => G.answerName(i)}
+              className={`min-h-[48px] rounded-2xl border px-2 text-body font-bold transition ${o.cls === 'ok' ? 'bg-good border-good text-[#07101f]' : o.cls === 'no' ? 'bg-bad border-bad text-[#07101f]' : 'bg-ink/5 border-ink/10 text-ink'}`}>{o.name}</button>
+          ))}
+        </div>
+      )}
+      {on('res') && ui.res && <Result r={ui.res} />}
+    </section>
+  );
+}
+
+export function ExploreSheet({ ui }) {
+  const e = ui.exp;
+  return (
+    <section id="sheet" className="relative z-[1] -mt-6 flex-none rounded-t-3xl bg-surface shadow-sheet px-4 pt-4 pb-3 space-y-3">
+      <div id="expInfo" className="text-body text-ink/60">{e.info}</div>
+      {e.results.length > 0 && (
+        <div>
+          {e.suggested && <Eyebrow className="mb-2">Try one of these</Eyebrow>}
+          <div id="results" className="flex gap-2 overflow-x-auto no-scrollbar -mx-4 px-4">
+            {e.results.map((it, i) => <button key={it.k} onClick={() => G.pickResult(i)} className="flex-none min-h-[44px] px-4 rounded-full bg-ink/5 border border-ink/10 text-body font-bold">{it.name}</button>)}
+          </div>
+        </div>
+      )}
+      <label className="flex items-center gap-3 min-h-[48px] rounded-2xl bg-ink/5 border border-ink/10 px-4 focus-within:border-accent">
+        <Search size={18} className="text-ink/60" />
+        <input id="search" type="search" value={e.query} onChange={ev => G.search(ev.target.value)} placeholder="Search a country, city or landmark" autoComplete="off" aria-label="Search the globe" className="flex-1 min-w-0 bg-transparent outline-none text-body text-ink placeholder:text-ink/40" />
+      </label>
+    </section>
+  );
+}
+
+function Ring({ pct, total, max }) {
+  const r = 56, c = 2 * Math.PI * r, [p, setP] = useState(0);
+  useEffect(() => { const t = setTimeout(() => setP(pct), 60); return () => clearTimeout(t); }, [pct]);
+  return (
+    <div className="relative w-36 h-36 mx-auto">
+      <svg viewBox="0 0 128 128" className="w-full h-full -rotate-90">
+        <circle cx="64" cy="64" r={r} fill="none" stroke="rgb(236 241 248 / 0.1)" strokeWidth="10" />
+        <circle cx="64" cy="64" r={r} fill="none" stroke={pct >= .75 ? '#2fbf71' : pct >= .4 ? '#f5a524' : '#ef5a5a'} strokeWidth="10" strokeLinecap="round" strokeDasharray={c} strokeDashoffset={c * (1 - p)} style={{ transition: 'stroke-dashoffset .9s ease-out' }} />
+      </svg>
+      <div className="absolute inset-0 grid place-items-center text-center"><div><div id="big" className="text-display font-bold num"><CountUp value={total} ms={900} /></div><div className="text-cap tracking-normal text-ink/60 num">of {max}</div></div></div>
+    </div>
+  );
+}
+
+function Draft({ text }) {
+  const [val, setVal] = useState(text), [copied, setCopied] = useState(false);
+  useEffect(() => { setVal(text); setCopied(false); }, [text]);
+  const copy = () => {
+    const fail = () => { const o = document.getElementById('shareOut'); o.focus(); o.select(); G.toast('Select and copy the draft.'); };
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(val).then(() => setCopied(true), fail); else fail();
+  };
+  return {
+    box: (
+      <div id="draft" className="mt-4">
+        <Eyebrow className="mb-2">Text draft · edit before sending</Eyebrow>
+        <textarea id="shareOut" aria-label="Text message draft" value={val} onChange={e => setVal(e.target.value)} className="w-full min-h-[104px] rounded-2xl bg-ink/5 border border-ink/10 p-3 text-body text-ink outline-none focus:border-accent resize-none" />
+      </div>
+    ),
+    actions: (
+      <>
+        <Button kind="quiet" id="shareBtn" className="flex-1" onClick={copy}><Copy size={18} />{copied ? 'Copied' : 'Copy'}</Button>
+        <Button as="a" id="textBtn" className="flex-1" href={G.SMS + encodeURIComponent(val)}><Send size={18} />Text it</Button>
+      </>
+    ),
+  };
+}
+
+export function Summary({ s }) {
+  const draft = Draft({ text: s.share || '' });
+  return (
+    <Modal id="sum" label="Session results" footer={
+      <>
+        <Button kind="quiet" id="sumHome" className={s.share ? 'flex-none' : 'flex-1'} onClick={G.goHome} aria-label="Home"><HomeIcon size={18} />{!s.share && 'Home'}</Button>
+        {s.canRetry && <Button kind="secondary" id="retry" className="flex-1" onClick={G.retryMisses}><RotateCcw size={18} />Retry misses</Button>}
+        {s.canAgain && <Button id="again" kind={s.share ? 'secondary' : 'primary'} className="flex-1" onClick={G.again}>{s.againLabel}</Button>}
+        {s.share && draft.actions}
+      </>
+    }>
+      <div className="relative text-center">
+        <div className="absolute left-1/2 top-16"><Confetti burst={s.celebrate ? 1 : 0} /></div>
+        <Eyebrow id="sumTitle">{s.eyebrow}</Eyebrow>
+        {s.kind === 'solo'
+          ? <div className="mt-4"><Ring pct={s.pct} total={s.total} max={s.max} /></div>
+          : <div className="mt-4"><div className="mx-auto w-16 h-16 rounded-3xl bg-accent/15 text-accent grid place-items-center animate-pop"><Trophy size={32} /></div><div id="big" className="mt-3 text-display font-bold">{s.headline}</div></div>}
+        <div id="verdict" className="mt-3 text-body text-ink">{s.verdict}</div>
+        {s.nudge && <div className="mt-1 text-body text-ink/60">{s.nudge}</div>}
+      </div>
+      {s.board && <div className="mt-4 rounded-2xl bg-ink/5 px-4 py-2"><Board id="board" rows={s.board} /></div>}
+      <ul id="list" className="m-0 mt-4 p-0 list-none divide-y divide-ink/5">
+        {s.rows.map((r, i) => (
+          <li key={i} className="flex justify-between gap-3 py-2 text-body">
+            <span className="min-w-0 truncate"><span className="text-ink/80">{r.name}</span>{r.detail && <span className="text-ink/40"> · {r.detail}</span>}</span>
+            <span className={`flex-none num font-bold ${tierText[r.tier] || ''}`}>{r.pts}</span>
+          </li>
+        ))}
+      </ul>
+      {s.share && draft.box}
+    </Modal>
+  );
+}
+
+export function PassPlaySetup({ close }) {
+  const saved = G.savedSides(), [names, setNames] = useState([0, 1, 2, 3].map(i => saved[i] || ''));
+  const start = () => { if (G.startPP(names)) close(); };
+  return (
+    <Modal id="pp" label="Pass and play setup" footer={<><Button kind="quiet" id="ppCancel" className="flex-1" onClick={close}>Cancel</Button><Button id="ppStart" className="flex-1" onClick={start}>Start game</Button></>}>
+      <div className="text-title font-bold">Pass &amp; play</div>
+      <div className="mt-1 text-body text-ink/60">Name two to four players or teams. Everyone pins the same place, then all pins are revealed.</div>
+      <div className="mt-4 space-y-2">
+        {names.map((n, i) => (
+          <input key={i} id={'s' + (i + 1)} maxLength={14} value={n} onChange={e => setNames(names.map((x, j) => j === i ? e.target.value : x))} placeholder={`Team ${i + 1}${i > 1 ? ' (optional)' : ''}`} aria-label={`Side ${i + 1} name`}
+            className="w-full min-h-[48px] rounded-2xl bg-ink/5 border border-ink/10 px-4 text-body text-ink placeholder:text-ink/40 outline-none focus:border-accent" />
+        ))}
+      </div>
+    </Modal>
+  );
+}
+
+export function Settings({ close }) {
+  const s = G.set;
+  return (
+    <Modal id="settings" label="Settings" footer={<Button id="settingsDone" className="flex-1" onClick={close}>Done</Button>}>
+      <div className="text-title font-bold">Settings</div>
+      <div className="mt-2 divide-y divide-ink/5">
+        <Toggle id="tTopo" label="Terrain" hint="Show mountains and relief on the land" checked={!!s.topo} onChange={v => G.setSetting('topo', v)} />
+        <Toggle id="tConfirm" label="Confirm pin before scoring" hint="Tap to place, adjust, then lock in" checked={!!s.confirm} onChange={v => G.setSetting('confirm', v)} />
+        <Toggle id="tHard" label="Hard mode" hint="Hide country borders on the globe" checked={!!s.hard} onChange={v => G.setSetting('hard', v)} />
+        <Toggle id="tTiny" label="Include tiny countries" hint="Malta, Singapore, island nations" checked={!!s.tiny} onChange={v => G.setSetting('tiny', v)} />
+        <Toggle id="tMiles" label="Distances in miles" checked={!!s.miles} onChange={v => G.setSetting('miles', v)} />
+      </div>
+      <div id="ver" className="mt-4 text-cap normal-case tracking-normal text-ink/40">Carty G · Version {G.VERSION}</div>
+    </Modal>
+  );
+}
