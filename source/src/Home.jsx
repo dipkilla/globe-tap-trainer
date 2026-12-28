@@ -1,6 +1,6 @@
 // Home tabs: Play, Friends and Progress. Each tab leads with its one primary action.
 import React, { Suspense, lazy, useState } from 'react';
-import { Flag, Landmark, Building2, MountainSnow, Shuffle, ChevronRight, Crosshair, CircleHelp, MessageSquare, Users, Sparkles, Flame, Hand, MapPin, Target, Copy, Send, Globe, ScrollText, Hourglass } from 'lucide-react';
+import { Flag, Landmark, Building2, MountainSnow, Shuffle, ChevronRight, Crosshair, CircleHelp, MessageSquare, Users, Sparkles, Flame, Hand, MapPin, Target, Copy, Send, Globe, ScrollText, Hourglass, BookOpen } from 'lucide-react';
 import { Button, Card, Eyebrow, Board } from './ui.jsx';
 import * as G from './game.js';
 
@@ -105,7 +105,7 @@ function Row({ id, Icon, title, note, onClick }) {
   );
 }
 
-function PlayTab({ h }) {
+function PlayTab({ h, openLib }) {
   return (
     <>
       <div className="space-y-4 pb-4">
@@ -127,6 +127,7 @@ function PlayTab({ h }) {
           <div className="divide-y divide-ink/5">
             <Row id="histBtn" Icon={ScrollText} title="History's bad ideas" note="Pin where a famous plan fell apart." onClick={G.startHistory} />
             <Row id="firstBtn" Icon={Hourglass} title="Which came first?" note="Two events. One was earlier. Probably." onClick={G.startFirst} />
+            <Row id="libBtn" Icon={BookOpen} title="Story library" note={`${h.stories.got} of ${h.stories.total} full stories unlocked.`} onClick={openLib} />
           </div>
         </div>
         <div className="divide-y divide-ink/5">
@@ -227,12 +228,12 @@ export function HomeHeader({ streak }) {
   return <span id="streak" className="inline-flex items-center gap-1 whitespace-nowrap min-h-[32px] px-3 rounded-full bg-[#2a1a10] border border-accent/30 text-accent [text-shadow:none] text-cap tracking-normal font-bold"><Flame size={14} /><span className="num">{`${streak}-day streak`}</span></span>;
 }
 
-export default function Home({ tab, setTab, openPP }) {
+export default function Home({ tab, setTab, openPP, openLib }) {
   const h = G.homeData();
   return (
     <section id="home" className="relative z-[1] -mt-6 flex-1 min-h-0 overflow-y-auto rounded-t-3xl bg-surface shadow-sheet px-4 pt-4">
       <div className="mx-auto max-w-[560px]">
-        {tab === 'play' && <PlayTab h={h} />}
+        {tab === 'play' && <PlayTab h={h} openLib={openLib} />}
         {tab === 'friends' && <FriendsTab h={h} openPP={openPP} goPlay={() => setTab('play')} />}
         {tab === 'progress' && <ProgressTab h={h} />}
       </div>

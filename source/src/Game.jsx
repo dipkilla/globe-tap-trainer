@@ -1,6 +1,6 @@
 // In-game pieces: the prompt bar, the bottom sheet for each round state, results, and the setup sheets.
 import React, { useEffect, useState } from 'react';
-import { X, Lightbulb, Copy, Send, Trophy, Search, Home as HomeIcon, RotateCcw } from 'lucide-react';
+import { X, Lightbulb, Copy, Send, Trophy, Search, Home as HomeIcon, RotateCcw, BookOpen, ChevronRight, Lock } from 'lucide-react';
 import { Button, Eyebrow, Modal, Confetti, CountUp, Board, Toggle } from './ui.jsx';
 import * as G from './game.js';
 
@@ -44,6 +44,7 @@ function Result({ r }) {
         <Button id="next" className="flex-none" onClick={G.nextRound}>{r.next}</Button>
       </div>
       {r.fact && <div id="fact" className="mt-3 pt-3 border-t border-ink/5 text-body text-ink/60">{r.fact}</div>}
+      {r.story && <Button kind="secondary" id="storyBtn" className="mt-3 w-full" onClick={() => G.openStory(r.story)}><BookOpen size={18} />Read the full story</Button>}
     </div>
   );
 }
@@ -190,6 +191,38 @@ export function Summary({ s }) {
         ))}
       </ul>
       {s.share && draft.box}
+    </Modal>
+  );
+}
+
+export function Story({ s }) {
+  return (
+    <Modal id="story" label={s.title} footer={<Button id="storyClose" className="flex-1" onClick={G.closeStory}>Got it</Button>}>
+      <Eyebrow>{s.place} · {s.when}</Eyebrow>
+      <h2 className="m-0 mt-1 text-title font-bold">{s.title}</h2>
+      <div className="mt-4 space-y-4 select-text">
+        {s.paras ? s.paras.map((p, i) => <p key={i} className="m-0 text-body text-ink/80">{p}</p>) : <p className="m-0 text-body text-ink/60">Opening the history books…</p>}
+      </div>
+    </Modal>
+  );
+}
+
+export function Library({ close }) {
+  const lib = G.library(), locked = lib.total - lib.unlocked.length;
+  return (
+    <Modal id="library" label="Story library" footer={<Button kind="quiet" id="libClose" className="flex-1" onClick={close}>Close</Button>}>
+      <div className="text-title font-bold">Story library</div>
+      <div className="mt-1 text-body text-ink/60"><span className="num text-ink">{lib.unlocked.length}</span> of <span className="num">{lib.total}</span> unlocked. Play the history games to unlock the rest.</div>
+      {lib.unlocked.length === 0 && <div className="mt-6 rounded-2xl bg-ink/5 p-4 text-body text-ink/80">Nothing here yet. Each event you meet in History's bad ideas or Which came first? adds its story.</div>}
+      <div className="mt-4 divide-y divide-ink/5">
+        {lib.unlocked.map(e => (
+          <button key={e.title} data-story={e.title} onClick={() => G.openStory(e.title)} className="w-full min-h-[56px] flex items-center gap-3 py-2 text-left">
+            <span className="flex-1 min-w-0"><span className="block text-body font-bold truncate">{e.title}</span><span className="block text-cap normal-case tracking-normal text-ink/60">{e.place} · {e.when}</span></span>
+            <ChevronRight size={20} className="text-ink/40" />
+          </button>
+        ))}
+        {locked > 0 && <div className="flex items-center gap-3 py-4 text-body text-ink/40"><Lock size={18} /><span><span className="num">{locked}</span> more to find</span></div>}
+      </div>
     </Modal>
   );
 }

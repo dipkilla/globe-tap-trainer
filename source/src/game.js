@@ -7,11 +7,12 @@ import { ui, emit } from './store.js';
 import world110Url from './assets/world110.json?url';
 import world50Url from './assets/world50.json?url';
 import world10Url from './assets/world10.json?url';
-import terrainUrl from './assets/terrain.jpg';
+import earthUrl from './assets/earth.jpg';
+import reliefUrl from './assets/relief.jpg';
 // Carty G (Cartography & Geography). Data tables live in data.js; map outlines in world110.json (fast) and world50.json (detailed).
 const LIVE_URL = 'https://dipkilla.github.io/globe-tap-trainer/';
 const KM = 6371;
-const VERSION = '11';
+const VERSION = '13';
 const LAND = ['#ecdcae', '#e3c99a', '#f1d3b8', '#d9d3c1', '#cdbf9f'];
 const COL = {good: '#22b565', warn: '#f59e0b', bad: '#ef4d4d', accent: '#ff8a3d'};
 const VIEW = {AF: [[20, 3], 1.4], AS: [[90, 30], 1.3], EU: [[15, 52], 2.4], NA: [[-98, 40], 1.4], SA: [[-60, -18], 1.5], OC: [[145, -25], 1.6]};
@@ -22,7 +23,7 @@ const CATS = {country: 'Countries', capital: 'Capitals', city: 'Cities', place: 
 const load = (k, d) => { try { const v = JSON.parse(localStorage.getItem(k)); return v == null ? d : v; } catch (e) { return d; } };
 const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
 let hist = load('gtt-hist', {}); if (!hist || typeof hist !== 'object') hist = {};   // key -> [times seen, total points]
-const set = Object.assign({topo: false, confirm: true, hard: false, miles: false, tiny: true, cat: 'country', region: 'ALL', rounds: 10}, load('gtt-set', {}));
+const set = Object.assign({topo: true, confirm: true, hard: false, miles: false, tiny: true, cat: 'country', region: 'ALL', rounds: 10}, load('gtt-set', {}));
 const saveSet = () => save('gtt-set', set);
 
 // ---------- Study items ----------
@@ -93,29 +94,58 @@ function resize() {
 }
 
 // ---------- Terrain layer: a WebGL globe under the 2D canvas, seen through the land ----------
+// Land colour comes from NASA Blue Marble imagery; relief is lit per pixel from a slope map, with fine
+// procedural grain added when zoomed in so mountains stay crisp instead of blurring.
 let gl = null, glU = null, glReady = false;
-function initTerrain() {
-  if (gl !== null) return;
-  try { gl = glc.getContext('webgl', {antialias: false, preserveDrawingBuffer: true}) || false; } catch (e) { gl = false; }
-  const fail = () => { gl = false; glReady = false; set.topo = false; saveSet(); syncTopo(); toast('Terrain is not available on this device.'); invalidate(); };
-  if (!gl) return fail();
-  const sh = (type, src) => { const o = gl.createShader(type); gl.shaderSource(o, src); gl.compileShader(o); return o; };
-  const prog = gl.createProgram();
-  gl.attachShader(prog, sh(gl.VERTEX_SHADER, 'attribute vec2 a;void main(){gl_Position=vec4(a,0.,1.);}'));
-  gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, `
+const FRAG = `
+#ifdef DERIV
+#extension GL_OES_standard_derivatives : enable
+#endif
 #ifdef GL_FRAGMENT_PRECISION_HIGH
 precision highp float;
 #else
 precision mediump float;
 #endif
-uniform vec2 c; uniform float r; uniform vec2 rot; uniform sampler2D t;
+uniform vec2 c; uniform float r; uniform vec2 rot; uniform sampler2D t; uniform sampler2D n;
+float hash(vec3 p){ p=fract(p*0.3183099+0.1); p*=17.0; return fract(p.x*p.y*p.z*(p.x+p.y+p.z)); }
+float noise(vec3 x){
+  vec3 i=floor(x), f=fract(x); f=f*f*(3.0-2.0*f);
+  return mix(mix(mix(hash(i),hash(i+vec3(1,0,0)),f.x),mix(hash(i+vec3(0,1,0)),hash(i+vec3(1,1,0)),f.x),f.y),
+             mix(mix(hash(i+vec3(0,0,1)),hash(i+vec3(1,0,1)),f.x),mix(hash(i+vec3(0,1,1)),hash(i+vec3(1,1,1)),f.x),f.y),f.z);
+}
 void main(){
   vec2 q=(gl_FragCoord.xy-c)/r; float d=dot(q,q);
   if(d>1.0){gl_FragColor=vec4(0.0);return;}
   float z=sqrt(1.0-d),l=rot.x,p=rot.y;
   vec3 P=q.x*vec3(-sin(l),cos(l),0.0)+q.y*vec3(-sin(p)*cos(l),-sin(p)*sin(l),cos(p))+z*vec3(cos(p)*cos(l),cos(p)*sin(l),sin(p));
-  gl_FragColor=vec4(texture2D(t,vec2(atan(P.y,P.x)/6.2831853+0.5,0.5-asin(clamp(P.z,-1.0,1.0))/3.14159265)).rgb,1.0);
-}`));
+  float u=atan(P.y,P.x)/6.2831853+0.5;
+#ifdef DERIV
+  if(fwidth(u)>0.25) u=fract(u+0.5)-0.5;                      // only at the date line, where u jumps from 1 to 0
+#endif
+  vec2 uv=vec2(u,0.5-asin(clamp(P.z,-1.0,1.0))/3.14159265);
+  vec3 col=texture2D(t,uv).rgb, rel=texture2D(n,uv).rgb;
+  vec2 g=(rel.xy-0.5)*2.0;
+  float shade=1.0+(g.x+g.y)*1.25;                              // light from the north-west
+  float rough=clamp(rel.z*3.0+length(g)*2.5,0.0,1.0);
+  // grain is only added once each speck covers several screen pixels, so it never sparkles
+  float w1=smoothstep(900.0,2200.0,r), w2=smoothstep(2000.0,4600.0,r), w3=smoothstep(4200.0,9500.0,r);
+  if(w1>0.0){
+    float fb=(noise(P*140.0)-0.5)*w1*0.5+(noise(P*300.0)-0.5)*w2*0.32+(noise(P*650.0)-0.5)*w3*0.22;
+    shade+=fb*(0.07+0.40*rough);
+  }
+  col=pow(col,vec3(0.82))*1.13;
+  gl_FragColor=vec4(col*clamp(shade,0.5,1.45),1.0);
+}`;
+function initTerrain() {
+  if (gl !== null) return;
+  try { gl = glc.getContext('webgl', {antialias: false, preserveDrawingBuffer: true}) || false; } catch (e) { gl = false; }
+  const fail = () => { gl = false; glReady = false; set.topo = false; saveSet(); syncTopo(); toast('Terrain is not available on this device.'); invalidate(); };
+  if (!gl) return fail();
+  const deriv = !!gl.getExtension('OES_standard_derivatives'), aniso = gl.getExtension('EXT_texture_filter_anisotropic');
+  const sh = (type, src) => { const o = gl.createShader(type); gl.shaderSource(o, src); gl.compileShader(o); return o; };
+  const prog = gl.createProgram();
+  gl.attachShader(prog, sh(gl.VERTEX_SHADER, 'attribute vec2 a;void main(){gl_Position=vec4(a,0.,1.);}'));
+  gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, (deriv ? '#define DERIV\n' : '') + FRAG));
   gl.linkProgram(prog);
   if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) return fail();
   gl.useProgram(prog);
@@ -123,15 +153,23 @@ void main(){
   gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
   const a = gl.getAttribLocation(prog, 'a'); gl.enableVertexAttribArray(a); gl.vertexAttribPointer(a, 2, gl.FLOAT, false, 0, 0);
   glU = {c: gl.getUniformLocation(prog, 'c'), r: gl.getUniformLocation(prog, 'r'), rot: gl.getUniformLocation(prog, 'rot')};
-  const img = new Image();
-  img.onload = () => {
-    gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, img);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    glReady = true; invalidate();
+  gl.uniform1i(gl.getUniformLocation(prog, 't'), 0); gl.uniform1i(gl.getUniformLocation(prog, 'n'), 1);
+  let left = 2;
+  const tex = (unit, url) => {
+    const img = new Image();
+    img.onload = () => {
+      if (!gl) return;
+      gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, img);
+      if (deriv) { gl.generateMipmap(gl.TEXTURE_2D); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT); }
+      else { gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); }
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      if (aniso) gl.texParameterf(gl.TEXTURE_2D, aniso.TEXTURE_MAX_ANISOTROPY_EXT, 4);
+      if (--left === 0) { glReady = true; emit(); invalidate(); }
+    };
+    img.onerror = fail; img.src = url;
   };
-  img.onerror = fail; img.src = terrainUrl;
+  tex(0, earthUrl); tex(1, reliefUrl);
   glc.addEventListener('webglcontextlost', e => { e.preventDefault(); gl = null; glReady = false; invalidate(); });
 }
 function drawTerrain(cx, cy, sc) {
@@ -248,7 +286,10 @@ function render(now, moving) {
       ctx.globalCompositeOperation = 'destination-out'; ctx.fillStyle = ctx.strokeStyle = '#000'; ctx.fill(); ctx.stroke();
       ctx.globalCompositeOperation = 'source-over';
       if (c) { ctx.globalAlpha = .6; ctx.fillStyle = c; ctx.fill(); ctx.globalAlpha = 1; }
-      if (!set.hard) { ctx.strokeStyle = 'rgba(40,28,16,.7)'; ctx.stroke(); }
+      if (!set.hard) {                 // a dark under-line and a light line read on both forest and desert
+        ctx.lineWidth = edge + 1.4; ctx.strokeStyle = 'rgba(10,16,26,.38)'; ctx.stroke();
+        ctx.lineWidth = edge; ctx.strokeStyle = 'rgba(255,255,255,.78)'; ctx.stroke();
+      }
     } else {
       ctx.fillStyle = fill; ctx.fill();
       ctx.strokeStyle = set.hard ? fill : 'rgba(58,48,34,.6)'; ctx.stroke();
@@ -618,7 +659,8 @@ function finish(pts, km) {
     else { sub = it.sub; fact = it.fact + (dir ? ' ' + dir : ''); }
     if (S.hint) fact = (fact ? fact + ' ' : '') + 'Hint used: 75% of the points.';
   }
-  ui.res = {key: (ui.res ? ui.res.key : 0) + 1, pts, tier: tierOf(pts), title, cheer, sub, fact, next: S.i + 1 < S.queue.length ? 'Next' : 'Results', peak: pts >= 95};
+  if (it.type === 'event') { for (const e of (S.kind === 'first' ? S.options : [it])) if (!stories.includes(e.title)) stories.push(e.title); save('gtt-stories', stories); }
+  ui.res = {key: (ui.res ? ui.res.key : 0) + 1, story: it.type === 'event' ? it.title : null, pts, tier: tierOf(pts), title, cheer, sub, fact, next: S.i + 1 < S.queue.length ? 'Next' : 'Results', peak: pts >= 95};
   if (S.kind === 'name') { show('opts', 'res'); emit(); invalidate(); return; }
   if (S.kind === 'first') { show('opts', 'res'); emit(); reveal = {t0: performance.now(), dur: 600}; fly(it.ll, 3); return; }
   show('res'); emit();
@@ -709,6 +751,18 @@ export function goHome() { setScreen('home'); }
 export function startDaily() { startSession('tap', dailyItems(), 'Daily', {daily: true}); }
 export function startPractice() { startSession('tap', pick(pool(set.cat, set.region), set.rounds), catLabel(set.cat, set.region), {regionView: set.region !== 'ALL'}); }
 export function startName() { startSession('name', pick(countryPool().filter(c => set.region === 'ALL' || c.region === set.region), set.rounds), 'Name it'); }
+// ---------- History stories ----------
+let stories = load('gtt-stories', []); if (!Array.isArray(stories)) stories = [];   // titles unlocked by playing
+export function openStory(title) {     // the few-paragraph lesson behind an event; the text loads on first use
+  const e = events.find(x => x.title === title); if (!e) return;
+  ui.story = {title: e.title, when: e.when, place: e.name, paras: null}; emit();
+  import('./lessons.js').then(m => { if (ui.story && ui.story.title === title) { ui.story = Object.assign({}, ui.story, {paras: m.LESSONS[title] || [e.punch]}); emit(); } })
+    .catch(() => { if (ui.story) { ui.story = Object.assign({}, ui.story, {paras: [e.punch, 'The full story could not load. Check your connection and try again.']}); emit(); } });
+}
+export function closeStory() { ui.story = null; emit(); }
+export function library() {
+  return {total: events.length, unlocked: events.filter(e => stories.includes(e.title)).sort((a, b) => a.year - b.year).map(e => ({title: e.title, when: e.when, place: e.name}))};
+}
 export function startHistory() { startSession('tap', pick(events, set.rounds), "History's bad ideas", {history: true}); }
 export function startFirst() {         // two events, pick the earlier one
   const queue = [];
@@ -742,7 +796,7 @@ export function homeData() {
     insight: best ? {region: best.name, score: Math.round(best.m)} : null,
     log: load('gtt-log', []).slice(-12).map((r, i) => ({i: i + 1, pct: r.pct, label: r.label})),
     stage: seen === 0 ? 'new' : seen < 60 ? 'returning' : 'power',
-    incoming: incomingView(), chHref: prepChallenge(),
+    incoming: incomingView(), chHref: prepChallenge(), stories: {got: stories.length, total: events.length},
   };
 }
 
@@ -849,6 +903,7 @@ export function boot() {
   }).catch(() => { if (!lo) { ui.loadError = true; emit(); } });
   addEventListener('keydown', e => {
     if (e.key !== 'Enter' || (e.target && /INPUT|TEXTAREA/.test(e.target.tagName))) return;
+    if (ui.story) return;
     if (S && S.phase === 'reveal' && !ui.summary) nextRound(); else if (S && S.phase === 'ask' && S.tap) lockIn();
   });
 }

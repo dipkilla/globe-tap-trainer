@@ -4,7 +4,7 @@ import { Settings as Gear, Target, Users, Compass, ChartColumn, Mountain, Plus, 
 import { useUI } from './store.js';
 import * as G from './game.js';
 import Home, { Streak } from './Home.jsx';
-import { Hud, GameSheet, ExploreSheet, Summary, PassPlaySetup, Settings } from './Game.jsx';
+import { Hud, GameSheet, ExploreSheet, Summary, PassPlaySetup, Settings, Story, Library } from './Game.jsx';
 import { Eyebrow } from './ui.jsx';
 
 const TABS = [['play', 'Play', Target], ['friends', 'Friends', Users], ['explore', 'Explore', Compass], ['progress', 'Progress', ChartColumn]];
@@ -13,7 +13,7 @@ const glass = 'w-11 h-11 rounded-2xl grid place-items-center border border-white
 export default function App() {
   const ui = useUI();
   const stage = useRef(null), map = useRef(null), gl = useRef(null);
-  const [tab, setTab] = useState('play'), [pp, setPP] = useState(false), [settings, setSettings] = useState(false);
+  const [tab, setTab] = useState('play'), [pp, setPP] = useState(false), [settings, setSettings] = useState(false), [lib, setLib] = useState(false);
   useEffect(() => { G.mount(map.current, gl.current, stage.current); }, []);
   const home = ui.screen === 'home', explore = ui.screen === 'explore', game = ui.screen === 'game';
   const go = t => { if (t === 'explore') G.openExplore(); else { if (!home) G.goHome(); setTab(t); } };
@@ -48,7 +48,7 @@ export default function App() {
         <div id="toast" role="status" className={`pointer-events-none absolute left-1/2 top-3 -translate-x-1/2 max-w-[88%] rounded-2xl border border-white/15 bg-[#121b2d]/90 px-4 py-2 text-center text-body text-white backdrop-blur transition-opacity duration-300 ${ui.toast.on ? 'opacity-100' : 'opacity-0'}`}>{ui.toast.msg}</div>
       </main>
 
-      {home && <Home tab={tab} setTab={setTab} openPP={() => setPP(true)} />}
+      {home && <Home tab={tab} setTab={setTab} openPP={() => setPP(true)} openLib={() => setLib(true)} />}
       {game && <GameSheet ui={ui} />}
       {explore && <ExploreSheet ui={ui} />}
 
@@ -65,6 +65,8 @@ export default function App() {
       {ui.summary && <Summary s={ui.summary} />}
       {pp && <PassPlaySetup close={() => setPP(false)} />}
       {settings && <Settings close={() => setSettings(false)} />}
+      {lib && <Library close={() => setLib(false)} />}
+      {ui.story && <Story s={ui.story} />}
     </div>
   );
 }
