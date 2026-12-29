@@ -10,6 +10,10 @@ srv=http.server.ThreadingHTTPServer(('127.0.0.1',PORT),functools.partial(Q, dire
 B=f'http://127.0.0.1:{PORT}/index.html'
 res=[]
 def ok(name,cond,info=''): res.append((name,bool(cond),info)); print(('PASS ' if cond else 'FAIL ')+name,info)
+async def img_route(route):   # stand-in pictures: the test machine cannot reach Wikimedia
+    import zlib
+    h=zlib.crc32(route.request.url.encode()); im=Image.new('RGB',(960,600),(h&255,(h>>8)&255,(h>>16)&255)); buf=io.BytesIO(); im.save(buf,'JPEG')
+    await route.fulfill(status=200,content_type='image/jpeg',body=buf.getvalue())
 async def main():
     async with async_playwright() as p:
         if ENG=='chromium': b=await p.chromium.launch(executable_path='/usr/bin/google-chrome',args=['--no-sandbox','--use-gl=angle','--use-angle=swiftshader','--enable-unsafe-swiftshader','--ignore-gpu-blocklist'])
@@ -19,7 +23,7 @@ async def main():
             pg.on('pageerror',lambda e:errs.append(str(e))); pg.on('console',lambda m:errs.append(m.text) if m.type=='error' and 'sms' not in m.text and 'scheme' not in m.text else None)
         async def page(url):
             cx=await b.new_context(viewport={'width':390,'height':760},device_scale_factor=2,has_touch=True)
-            pg=await cx.new_page(); watch(pg); await pg.route('**gibs.earthdata.nasa.gov/**',tile_route); await pg.goto(url); await pg.wait_for_timeout(2000); return pg
+            pg=await cx.new_page(); watch(pg); await pg.route('**gibs.earthdata.nasa.gov/**',tile_route); await pg.route('**commons.wikimedia.org/**',img_route); await pg.goto(url); await pg.wait_for_timeout(2000); return pg
         n=[0]
         async def snap(pg,name):
             if SHOTS: await pg.screenshot(path=f'v9_{name}.png')
@@ -40,7 +44,7 @@ async def main():
         ok('scoring drops evenly with distance', sc==[100,90,80,70,50,20,0,0], str(sc))
         a=await shot(pg)
         await pg.click('#settingsBtn'); await pg.wait_for_timeout(400); await snap(pg,'settings')
-        ok('settings open, version shown', 'Version 15' in await pg.text_content('#ver'))
+        ok('settings open, version shown', 'Version 16' in await pg.text_content('#ver'))
         t0=await pg.evaluate('__carty.set.topo')
         await pg.click('label:has(#tTopo)'); await pg.wait_for_timeout(2200); await pg.click('#settingsDone'); await pg.wait_for_timeout(500)
         st=await pg.evaluate('[__carty.gl,__carty.glReady,__carty.set.topo,__carty.glHidden]')
@@ -201,6 +205,54 @@ async def main():
         await pg4.goto(B); await pg4.wait_for_timeout(2500); await pg4.click('#tab-explore'); await pg4.wait_for_timeout(500)
         await pg4.evaluate('__carty.setView(30,26,10)'); await pg4.wait_for_timeout(3000)
         ok('works without the imagery service', not e4 and await pg4.evaluate('__carty.detail===null') and (not st[0] or await pg4.evaluate('__carty.glReady && !__carty.glHidden')), str(e4[:2]))
+        # version 16: lakes, the slow push-in after a reveal, and the photo slideshow
+        pg5=await page(B); await pg5.wait_for_timeout(1200); e0=len(errs)
+        await pg5.click('#tab-explore'); await pg5.wait_for_timeout(500)
+        async def mid(pg):
+            box=await pg.locator('#map').bounding_box(); im=Image.open(io.BytesIO(await pg.screenshot(clip={'x':box['x']+box['width']/2-6,'y':box['y']+box['height']/2-6,'width':12,'height':12}))).convert('RGB'); return ImageStat.Stat(im).mean
+        lk={}
+        for name,lon,lat,z in (('Lake Michigan',-87.0,43.6,6),('Lake Tanganyika',29.6,-6.5,6),('Lake Ladoga',31.5,61.0,6),('Iowa (land)',-93.5,42.0,6)):
+            await pg5.evaluate(f'__carty.setView({lon},{lat},{z})'); await pg5.wait_for_timeout(2500); m=await mid(pg5); lk[name]=[round(v) for v in m]
+        water=lambda m: m[2]>m[0]+25 and m[2]>m[1]
+        info=await pg5.evaluate('__carty.lakes')
+        ok('lakes are drawn (Michigan, Tanganyika, Ladoga) and land stays land', water(lk['Lake Michigan']) and water(lk['Lake Tanganyika']) and water(lk['Lake Ladoga']) and not water(lk['Iowa (land)']) and info['lo']>300 and info['hi']>900, f'{lk} {info}')
+        await snap(pg5,'lakes')
+        await pg5.click('#tab-play'); await pg5.wait_for_timeout(500)
+        ok('photo list loaded', await pg5.evaluate('__carty.photos')>200, str(await pg5.evaluate('__carty.photos')))
+        await pg5.click('#cats [data-v=country]'); await pg5.wait_for_timeout(200); await pg5.click('#startBtn'); await pg5.wait_for_timeout(1500)
+        got=False
+        for i in range(8):
+            await tap(pg5,20,6*i); await pg5.wait_for_timeout(250); await pg5.click('#lockBtn'); await pg5.wait_for_timeout(900)
+            z1=await pg5.evaluate('__carty.zoom'); has=await pg5.evaluate('!!__carty.ui.res.photos')
+            if has: got=True; break
+            await pg5.click('#next'); await pg5.wait_for_timeout(900)
+        ok('a round with photos comes up', got)
+        if got:
+            await pg5.wait_for_timeout(5200); z2=await pg5.evaluate('__carty.zoom'); ca=await pg5.evaluate('__carty.closeAt')
+            ok('the map pushes in slowly to a close-up after the reveal', ca>0 and abs(z2-max(ca,z1))<0.05*z2+0.01 and z2>=z1 and z2>=2.6, f'first {z1:.2f} then {z2:.2f}, target {ca:.2f}')
+            n=int(await pg5.get_attribute('#shots','data-n')); vis=await pg5.is_visible('#shots'); cap=await pg5.locator('#shots figcaption span').first.text_content(); href=await pg5.locator('#shots figcaption a').first.get_attribute('href')
+            ok('photo slideshow shows 3 to 5 captioned sights with credit links', vis and 3<=n<=5 and len(cap)>2 and href.startswith('https://commons.wikimedia.org/wiki/File:'), f'{n} photos, first "{cap}"')
+            i0=int(await pg5.get_attribute('#shots','data-i')); await pg5.click('#shotNext'); await pg5.wait_for_timeout(900); i1=int(await pg5.get_attribute('#shots','data-i'))
+            ok('next arrow moves the slideshow', i1==(i0+1)%n, f'{i0} -> {i1}'); await snap(pg5,'slideshow')
+            await pg5.click('#next'); await pg5.wait_for_timeout(1200)
+            ok('next round resets the view', await pg5.evaluate('__carty.S.phase')=='ask' and not await pg5.evaluate('__carty.closing') and await pg5.locator('#shots').count()==0)
+        await pg5.click('#homeBtn'); await pg5.wait_for_timeout(600); await pg5.click('#settingsBtn'); await pg5.wait_for_timeout(400); await pg5.click('label:has(#tPhotos)'); await pg5.wait_for_timeout(200); await pg5.click('#settingsDone'); await pg5.wait_for_timeout(400)
+        await pg5.click('#startBtn'); await pg5.wait_for_timeout(1500); none=True
+        for i in range(3):
+            await tap(pg5,20,6*i); await pg5.wait_for_timeout(250); await pg5.click('#lockBtn'); await pg5.wait_for_timeout(700)
+            none=none and not await pg5.evaluate('!!__carty.ui.res.photos') and await pg5.locator('#shots').count()==0; await pg5.click('#next'); await pg5.wait_for_timeout(800)
+        ok('photos can be switched off in Settings', none and await pg5.evaluate('__carty.set.photos')==False)
+        await pg5.evaluate('__carty.setView(9.5,47.15,99)'); await pg5.wait_for_timeout(300)
+        ok('no script errors in the new features', len(errs)==e0, str(errs[e0:e0+3]))
+        # photo host unreachable: the slideshow must stay out of the way
+        cx3=await b.new_context(viewport={'width':390,'height':760},device_scale_factor=2,has_touch=True); pg6=await cx3.new_page(); e6=[]
+        pg6.on('pageerror',lambda e:e6.append(str(e))); await pg6.route('**gibs.earthdata.nasa.gov/**',tile_route); await pg6.route('**commons.wikimedia.org/**',lambda r: r.abort())
+        await pg6.goto(B); await pg6.wait_for_timeout(3500); await pg6.click('#startBtn'); await pg6.wait_for_timeout(1500); hid=True; seen=0
+        for i in range(5):
+            await tap(pg6,20,6*i); await pg6.wait_for_timeout(250); await pg6.click('#lockBtn'); await pg6.wait_for_timeout(1500)
+            if await pg6.evaluate('!!__carty.ui.res.photos'): seen+=1; hid=hid and not await pg6.is_visible('#shots')
+            await pg6.click('#next'); await pg6.wait_for_timeout(800)
+        ok('slideshow stays hidden when photos cannot load', hid and not e6, f'{seen} rounds had photo data; {e6[:2]}')
         await b.close()
     bad=[r for r in res if not r[1]]; print(f'{ENG}: {len(res)-len(bad)}/{len(res)} passed'); sys.exit(1 if bad else 0)
 asyncio.run(main())

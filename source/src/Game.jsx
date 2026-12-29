@@ -1,6 +1,6 @@
 // In-game pieces: the prompt bar, the bottom sheet for each round state, results, and the setup sheets.
-import React, { useEffect, useState } from 'react';
-import { X, Lightbulb, Copy, Send, Trophy, Search, Home as HomeIcon, RotateCcw, BookOpen, ChevronRight, Lock, Share2, Undo2, Flag, Swords } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { X, Lightbulb, Copy, Send, Trophy, Search, Home as HomeIcon, RotateCcw, BookOpen, ChevronRight, ChevronLeft, Lock, Share2, Undo2, Flag, Swords } from 'lucide-react';
 import { Button, Eyebrow, Modal, Confetti, CountUp, Board, Toggle } from './ui.jsx';
 import * as G from './game.js';
 
@@ -28,6 +28,47 @@ export function Hud({ ui }) {
   );
 }
 
+// Five sights from the place just revealed. Photos come from Wikimedia Commons; each one links to its own page there.
+function Slideshow({ photos }) {
+  const box = useRef(null), touched = useRef(false);
+  const [i, setI] = useState(0), [bad, setBad] = useState({}), [ok, setOk] = useState(false);
+  const list = photos.list.filter((p, j) => !bad[j]);
+  const go = n => { const el = box.current; if (el) el.scrollTo({ left: n * el.clientWidth, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' }); };
+  useEffect(() => {
+    if (!ok || list.length < 2 || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    const t = setInterval(() => { if (!touched.current) go((i + 1) % list.length); }, 3600);
+    return () => clearInterval(t);
+  }, [ok, i, list.length]);
+  if (!list.length) return null;
+  const cur = Math.min(i, list.length - 1);
+  return (
+    <div id="shots" data-n={list.length} data-i={cur} className={`mt-3 pt-3 border-t border-ink/5 ${ok ? '' : 'hidden'}`}>
+      <div className="flex items-center justify-between mb-2">
+        <Eyebrow>Places to see · {photos.place}</Eyebrow>
+        <Eyebrow id="shotN" className="num">{cur + 1} of {list.length}</Eyebrow>
+      </div>
+      <div className="relative">
+        <div ref={box} id="shotBox" onPointerDown={() => { touched.current = true; }} onScroll={e => setI(Math.round(e.currentTarget.scrollLeft / Math.max(1, e.currentTarget.clientWidth)))}
+          className="flex overflow-x-auto snap-x snap-mandatory rounded-2xl bg-raised [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+          {photos.list.map((p, j) => bad[j] ? null : (
+            <figure key={p.src} className="relative flex-none w-full snap-center h-40 sm:h-48">
+              <img src={p.src} alt={p.label} loading={j ? 'lazy' : 'eager'} decoding="async" referrerPolicy="no-referrer" onLoad={() => setOk(true)} onError={() => setBad(b => ({ ...b, [j]: true }))} className="absolute inset-0 w-full h-full object-cover" />
+              <figcaption className="absolute inset-x-0 bottom-0 flex items-end justify-between gap-3 px-3 pt-8 pb-2 bg-gradient-to-t from-black/75 to-transparent">
+                <span className="text-body font-bold text-white truncate">{p.label}</span>
+                <a href={p.page} target="_blank" rel="noopener noreferrer" className="flex-none text-cap normal-case tracking-normal text-white/70 underline">Photo credit</a>
+              </figcaption>
+            </figure>
+          ))}
+        </div>
+        {list.length > 1 && <>
+          <button id="shotPrev" aria-label="Previous photo" onClick={() => { touched.current = true; go((cur + list.length - 1) % list.length); }} className="absolute left-0 top-0 h-full w-11 grid place-items-center text-white/90"><ChevronLeft size={22} /></button>
+          <button id="shotNext" aria-label="Next photo" onClick={() => { touched.current = true; go((cur + 1) % list.length); }} className="absolute right-0 top-0 h-[calc(100%-36px)] w-11 grid place-items-center text-white/90"><ChevronRight size={22} /></button>
+        </>}
+      </div>
+    </div>
+  );
+}
+
 function Result({ r }) {
   return (
     <div id="res">
@@ -44,6 +85,7 @@ function Result({ r }) {
         <Button id="next" className="flex-none" onClick={G.nextRound}>{r.next}</Button>
       </div>
       {r.fact && <div id="fact" className="mt-3 pt-3 border-t border-ink/5 text-body text-ink/60">{r.fact}</div>}
+      {r.photos && <Slideshow key={r.key} photos={r.photos} />}
       {r.story && <Button kind="secondary" id="storyBtn" className="mt-3 w-full" onClick={() => G.openStory(r.story)}><BookOpen size={18} />Read the full story</Button>}
     </div>
   );
@@ -283,10 +325,11 @@ export function Settings({ close }) {
         <Toggle id="tConfirm" label="Confirm pin before scoring" hint="Tap to place, adjust, then lock in" checked={!!s.confirm} onChange={v => G.setSetting('confirm', v)} />
         <Toggle id="tHard" label="Hard mode" hint="Hide country borders on the globe" checked={!!s.hard} onChange={v => G.setSetting('hard', v)} />
         <Toggle id="tTiny" label="Include tiny countries" hint="Malta, Singapore, island nations" checked={!!s.tiny} onChange={v => G.setSetting('tiny', v)} />
+        <Toggle id="tPhotos" label="Photos after each round" hint="A slideshow of sights from the place you just found" checked={s.photos !== false} onChange={v => G.setSetting('photos', v)} />
         <Toggle id="tMiles" label="Distances in miles" checked={!!s.miles} onChange={v => G.setSetting('miles', v)} />
       </div>
       <div id="ver" className="mt-4 text-cap normal-case tracking-normal text-ink/40">Carty G · Version {G.VERSION}</div>
-      <div className="mt-1 text-cap normal-case tracking-normal text-ink/40">Satellite imagery: NASA Blue Marble, with close-ups from NASA's Global Imagery Browse Services (GIBS).</div>
+      <div className="mt-1 text-cap normal-case tracking-normal text-ink/40">Satellite imagery: NASA Blue Marble, with close-ups from NASA's Global Imagery Browse Services (GIBS). Outlines and lakes: Natural Earth. Photos: Wikimedia Commons contributors, credited on each photo.</div>
     </Modal>
   );
 }

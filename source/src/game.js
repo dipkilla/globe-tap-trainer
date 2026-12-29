@@ -8,12 +8,15 @@ import world110Url from './assets/world110.json?url';
 import world50Url from './assets/world50.json?url';
 import world10Url from './assets/world10.json?url';
 import statesUrl from './assets/states.json?url';
+import lakes50Url from './assets/lakes50.json?url';
+import lakes10Url from './assets/lakes10.json?url';
+import photosUrl from './assets/photos.json?url';
 import earthUrl from './assets/earth.jpg';
 import reliefUrl from './assets/relief.jpg';
 // Carty G (Cartography & Geography). Data tables live in data.js; map outlines in world110.json (fast) and world50.json (detailed).
 const LIVE_URL = 'https://dipkilla.github.io/globe-tap-trainer/';
 const KM = 6371;
-const VERSION = '15';
+const VERSION = '16';
 const LAND = ['#ecdcae', '#e3c99a', '#f1d3b8', '#d9d3c1', '#cdbf9f'];
 const COL = {good: '#22b565', warn: '#f59e0b', bad: '#ef4d4d', accent: '#ff8a3d'};
 const VIEW = {AF: [[20, 3], 1.4], AS: [[90, 30], 1.3], EU: [[15, 52], 2.4], NA: [[-98, 40], 1.4], SA: [[-60, -18], 1.5], OC: [[145, -25], 1.6]};
@@ -30,7 +33,7 @@ const isStateCat = c => c === 'state' || c === 'scap';
 const load = (k, d) => { try { const v = JSON.parse(localStorage.getItem(k)); return v == null ? d : v; } catch (e) { return d; } };
 const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
 let hist = load('gtt-hist', {}); if (!hist || typeof hist !== 'object') hist = {};   // key -> [times seen, total points]
-const set = Object.assign({topo: true, confirm: true, hard: false, miles: false, tiny: true, cat: 'country', region: 'ALL', cc: 'US', tone: 'friendly', rounds: 10}, load('gtt-set', {}));
+const set = Object.assign({topo: true, confirm: true, hard: false, miles: false, tiny: true, cat: 'country', region: 'ALL', cc: 'US', tone: 'friendly', rounds: 10, photos: true}, load('gtt-set', {}));
 const saveSet = () => save('gtt-set', set);
 
 // ---------- Study items ----------
@@ -70,6 +73,21 @@ const reduce = matchMedia('(prefers-reduced-motion:reduce)');
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const wrap = d => ((d + 180) % 360 + 360) % 360 - 180;
 
+let lakeLo = null, lakeHi = null;        // inland water: country outlines cover lakes, so they are drawn on top
+function prepLakes(t) {
+  const out = [];
+  for (const f of topojson.feature(t, t.objects.l).features) {
+    if (!f.geometry) continue;
+    if (d3.geoArea(f) > 2 * Math.PI) {   // ring order the wrong way round would flood the globe
+      const g = f.geometry; (g.type === 'Polygon' ? [g.coordinates] : g.coordinates).forEach(p => p.forEach(r => r.reverse()));
+    }
+    f._c = d3.geoCentroid(f); let m = 0;
+    const g = f.geometry;
+    (g.type === 'Polygon' ? [g.coordinates] : g.coordinates).forEach(p => { for (const q of p[0]) m = Math.max(m, d3.geoDistance(f._c, q)); });
+    f._r = m + 0.002; out.push(f);
+  }
+  return out;
+}
 function prep(world) {
   const o = world.objects.countries, feats = topojson.feature(world, o).features, by = {};
   feats.forEach(f => {                // centre and angular radius, used to skip countries that are off screen
@@ -204,9 +222,10 @@ function drawTerrain(cx, cy, sc) {
 // If the tiles cannot be reached the base imagery simply stays.
 const TILE_URL = 'https://gibs.earthdata.nasa.gov/wmts/epsg4326/best/BlueMarble_ShadedRelief_Bathymetry/default/2004-08-01/500m/';
 const tiles = new Map();
-let tileFails = 0, detKey = '', detPlan = null, detTex = null, detShown = null, detCanvas = null, detTimer = 0;
+let failAt = 0, tileFails = 0, detKey = '', detPlan = null, detTex = null, detShown = null, detCanvas = null, detTimer = 0;
 function planDetail(sc) {
-  if (!glReady || tileFails > 8 || zoom < 2.4) return;
+  if (!glReady || zoom < 2.4) return;
+  if (tileFails > 8) { if (tileFails > 90 || performance.now() - failAt < 15000) return; tileFails = 0; detKey = ''; }   // a patchy connection gets another go
   const deg = 180 / Math.PI, latC = clamp(-rot[1], -89, 89), lonC = wrap(-rot[0]);
   const latHalf = Math.asin(Math.min(1, (H / 2 + 40) / sc)) * deg, latN = Math.min(89.9, latC + latHalf), latS = Math.max(-89.9, latC - latHalf);
   const lonHalf = Math.min(175, Math.asin(Math.min(1, (W / 2 + 40) / sc)) * deg / Math.max(0.15, Math.cos(Math.max(Math.abs(latN), Math.abs(latS)) / deg)));
@@ -227,7 +246,7 @@ function planDetail(sc) {
     const img = new Image(), t = {img, ok: false}; tiles.set(id, t);
     img.crossOrigin = 'anonymous';
     img.onload = () => { t.ok = true; tileFails = 0; queueStitch(); };
-    img.onerror = () => { tiles.delete(id); tileFails++; };
+    img.onerror = () => { tiles.delete(id); tileFails++; failAt = performance.now(); detKey = ''; };
     img.src = TILE_URL + id + '.jpeg';
   }
   if (tiles.size > 72) {               // forget tiles that are no longer on screen
@@ -265,7 +284,7 @@ function frame(now) {
   let active = false;
   if (flyS) {
     const f = flyS, t = Math.min(1, (now - f.t0) / f.dur), e = t < .5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
-    rot = [f.r0[0] + f.dl * e, f.r0[1] + f.dp * e, 0]; zoom = f.z0 + (f.z1 - f.z0) * e;
+    rot = [f.r0[0] + f.dl * e, f.r0[1] + f.dp * e, 0]; zoom = f.z0 * Math.pow(f.z1 / f.z0, e);
     if (t < 1) active = true; else flyS = null;
   }
   if (inert && !ptrs.size) {
@@ -281,14 +300,35 @@ function frame(now) {
     if (lastLow) settleT = setTimeout(() => { if (!loopOn && !ptrs.size) render(performance.now(), false); }, 150);
   }
 }
+const ZMAX = 32;
+let photos = null;                      // item key -> up to five [caption, Wikimedia Commons file name]
+function photosFor(it) {                // sights to show after a round; history rounds keep their story instead
+  if (!set.photos || !photos || !it || it.type === 'event') return null;
+  const p = photos[it.k]; if (!p || !p.length) return null;
+  return {place: it.name, list: p.map(([label, file]) => ({label, src: 'https://commons.wikimedia.org/wiki/Special:FilePath/' + encodeURIComponent(file) + '?width=960', page: 'https://commons.wikimedia.org/wiki/File:' + encodeURIComponent(file.replace(/ /g, '_'))}))};
+}
+let closeT = null;
+function cancelClose() { clearTimeout(closeT); closeT = null; }
+function closeUp(it, wait) {           // second half of a reveal: a slow push in to a detailed view of the answer
+  cancelClose();
+  closeT = setTimeout(() => {
+    closeT = null;
+    if (!S || S.cur !== it || S.phase !== 'reveal' || screen !== 'game' || ui.summary || ptrs.size) return;
+    let ll = it.ll, z = it.type === 'place' ? 22 : it.type === 'event' ? 12 : 16;
+    if (it.type === 'country' || it.type === 'state') { fitZoom(it); ll = it._lab || it.ll; z = clamp(80 / (it._span || 10), 2.6, 26); }
+    closeAt = z;
+    if (z > zoom * 1.04 || d3.geoDistance(ll, [-rot[0], -rot[1]]) > 0.002) fly(ll, Math.max(z, zoom), 2600);
+  }, wait);
+}
+let closeAt = 0;
 function fly(ll, z, dur) {
   inert = null;
-  const dl = wrap(-ll[0] - rot[0]), dp = -ll[1] - rot[1], z1 = clamp(z || zoom, 1, 14);
+  const dl = wrap(-ll[0] - rot[0]), dp = -ll[1] - rot[1], z1 = clamp(z || zoom, 1, ZMAX);
   if (reduce.matches) { rot = [rot[0] + dl, rot[1] + dp, 0]; zoom = z1; flyS = null; }
   else flyS = {r0: rot.slice(), dl, dp, z0: zoom, z1, t0: performance.now(), dur: dur || 750};
   invalidate();
 }
-function setZoom(z) { flyS = null; zoom = clamp(z, 1, 14); invalidate(); }
+function setZoom(z) { flyS = null; cancelClose(); zoom = clamp(z, 1, ZMAX); invalidate(); }
 
 // ---------- Drawing ----------
 const vis = ll => d3.geoDistance(ll, [-rot[0], -rot[1]]) < Math.PI / 2 - 0.03;
@@ -334,6 +374,7 @@ function render(now, moving) {
   ctx.beginPath(); ctx.arc(cx, cy, sc * 1.17, 0, 7); ctx.fillStyle = g; ctx.fill();
   g = ctx.createRadialGradient(cx - sc * .35, cy - sc * .4, sc * .05, cx, cy, sc);
   g.addColorStop(0, '#2f7cb0'); g.addColorStop(1, '#113758');
+  const water = g;
   ctx.beginPath(); ctx.arc(cx, cy, sc, 0, 7); ctx.fillStyle = g; ctx.fill();
   ctx.beginPath(); path(grat); ctx.lineWidth = 1; ctx.strokeStyle = 'rgba(255,255,255,.07)'; ctx.stroke();
 
@@ -380,6 +421,14 @@ function render(now, moving) {
   }
   for (const f of marked) { ctx.beginPath(); path(f); ctx.lineWidth = 1.8; ctx.strokeStyle = '#fff'; ctx.stroke(); }
   if (S && S.cc && st && screen === 'game') drawStates(S.cc, topo, edge);
+  const LK = (lakeHi && zoom >= 2.6 && !moving) ? lakeHi : lakeLo;
+  lakesShown = 0;
+  if (LK) {                            // lakes and inland seas
+    ctx.beginPath();
+    for (const f of LK) if (f._r * sc > 1.3 && d3.geoDistance(f._c, centre) <= seen + f._r) { path(f); lakesShown++; }
+    ctx.fillStyle = water; ctx.fill();
+    ctx.lineWidth = 1; ctx.strokeStyle = 'rgba(170,225,255,.32)'; ctx.stroke();
+  }
 
   // sphere shading
   g = ctx.createRadialGradient(cx - sc * .3, cy - sc * .35, sc * .15, cx, cy, sc);
@@ -389,7 +438,7 @@ function render(now, moving) {
   if (screen === 'explore') drawExplore(sc, topo);
   if (S && S.cur) drawRound(now);
 }
-let labelOrder = null;
+let labelOrder = null, lakesShown = 0;
 function drawLabels(sc, topo) {        // country and city names, only in Explore, so quizzes never give answers away
   const boxes = [];
   const fits = (x, y, w, h) => { for (const b of boxes) if (x < b[0] + b[2] && x + w > b[0] && y < b[1] + b[3] && y + h > b[1]) return false; boxes.push([x, y, w, h]); return true; };
@@ -477,7 +526,7 @@ let moved = 0, pinch = 0, multi = false, downAt = 0, lastMove = 0, vel = [0, 0];
 function bindPointer() {
 cv.addEventListener('pointerdown', e => {
   cv.setPointerCapture(e.pointerId); ptrs.set(e.pointerId, [e.clientX, e.clientY]);
-  flyS = null; inert = null;
+  flyS = null; inert = null; cancelClose();
   if (ptrs.size === 1) { moved = 0; multi = false; downAt = performance.now(); vel = [0, 0]; }
   else { multi = true; const p = [...ptrs.values()]; pinch = Math.hypot(p[0][0] - p[1][0], p[0][1] - p[1][1]); }
 });
@@ -494,7 +543,7 @@ cv.addEventListener('pointermove', e => {
     invalidate();
   } else if (ptrs.size === 2) {
     const q = [...ptrs.values()], d = Math.hypot(q[0][0] - q[1][0], q[0][1] - q[1][1]);
-    if (pinch > 0 && screen !== 'home') { zoom = clamp(zoom * d / pinch, 1, 14); invalidate(); }
+    if (pinch > 0 && screen !== 'home') { zoom = clamp(zoom * d / pinch, 1, ZMAX); invalidate(); }
     pinch = d;
   }
 });
@@ -625,7 +674,7 @@ function withMine(c) {                 // the link's scoreboard plus my own save
 
 // ---------- Screen state shared with the React interface ----------
 function setScreen(s) {
-  screen = s; ui.screen = s; ui.summary = null; reveal = null;
+  screen = s; ui.screen = s; ui.summary = null; reveal = null; cancelClose();
   if (s === 'home') { S = null; ex = null; fly([-rot[0], Math.max(-25, Math.min(25, -rot[1]))], 1, 500); }
   emit(); invalidate();
 }
@@ -654,7 +703,7 @@ function hudMeta() {
 }
 function ask() {
   const q = S.queue[S.i], it = S.cur = S.kind === 'first' ? q.first : q;
-  S.phase = 'ask'; S.tap = S.hitName = S.near = null; S.km = 0; S.hint = false; reveal = null;
+  S.phase = 'ask'; S.tap = S.hitName = S.near = null; S.km = 0; S.hint = false; reveal = null; cancelClose();
   S.turn = 0; S.taps = []; hudMeta();
   if (S.kind === 'mystery') {
     ui.ask = {pre: 'Find the mystery country', name: '', sub: ''};
@@ -728,6 +777,7 @@ function revealFly(it, far) {
   const base = S.cc ? CC_VIEW[S.cc][1] : 1;
   const zt = it.type === 'country' ? clamp(fitZoom(it), 1.6, 5) : it.type === 'state' ? clamp(fitZoom(it) * 0.7, base, 12) : S.cc ? base * 1.8 : 4;
   fly(it.type === 'state' && it._lab ? it._lab : it.ll, far > 0 ? clamp(42 / (far / 111.19), base * 0.8, zt) : zt);
+  closeUp(it, reduce.matches ? 900 : 1900);
 }
 function finishMulti() {
   const it = S.cur;
@@ -789,7 +839,8 @@ function finish(pts, km) {
   if (it.type === 'event') { for (const e of (S.kind === 'first' ? S.options : [it])) if (!stories.includes(e.title)) stories.push(e.title); save('gtt-stories', stories); }
   ui.res = {key: (ui.res ? ui.res.key : 0) + 1, story: it.type === 'event' ? it.title : null, pts, tier: tierOf(pts), title, cheer, sub, fact, next: S.i + 1 < S.queue.length ? 'Next' : 'Results', peak: pts >= 95};
   if (S.kind === 'name') { show('opts', 'res'); emit(); invalidate(); return; }
-  if (S.kind === 'first') { show('opts', 'res'); emit(); reveal = {t0: performance.now(), dur: 600}; fly(it.ll, 3); return; }
+  if (S.kind === 'first') { show('opts', 'res'); emit(); reveal = {t0: performance.now(), dur: 600}; fly(it.ll, 3); closeUp(it, 1200); return; }
+  ui.res.photos = photosFor(it);
   show('res'); emit();
   revealFly(it, km);
 }
@@ -1117,8 +1168,9 @@ function finishMystery(found) {
   if (found && S.dailyMini) { const m = miniToday(); m.mystery = n; save('gtt-mini', m); }
   ui.res = {key: (ui.res ? ui.res.key : 0) + 1, story: null, pts, tier: tierOf(pts), title: found ? `${t.name}!` : `It was ${t.name}`, cheer: found ? (n <= 3 ? 'Detective work.' : n <= 7 ? 'Nicely narrowed down.' : 'Got there in the end.') : 'It was hiding in plain sight.',
     sub: `${n} guess${n === 1 ? '' : 'es'}` + (t.cap ? ` · capital ${t.cap}` : ''), fact: '', next: 'Results', peak: found && n <= 4};
+  ui.res.photos = photosFor(t);
   hudMeta(); show('res'); emit();
-  reveal = {t0: performance.now(), dur: 900}; fly(t.ll, clamp(fitZoom(t), 1.6, 4));
+  reveal = {t0: performance.now(), dur: 900}; fly(t.ll, clamp(fitZoom(t), 1.6, 4)); if (S.cur === t) closeUp(t, 1700);
 }
 function bfs(from) { const d = {[from]: 0}, q = [from]; for (let i = 0; i < q.length; i++) for (const n of adj[q[i]] || []) if (!(n in d)) { d[n] = d[q[i]] + 1; q.push(n); } return d; }
 function shortest(from, to) {
@@ -1187,8 +1239,9 @@ export { set, SMS, CATS, REGION, VERSION, setTopo, COUNTRY_SETS, UNIT, TONES, is
 function loadFine() {                  // close-up outlines are fetched the first time someone zooms in
   fineAsked = true;
   fetch(world10Url).then(r => r.json()).then(w => { fine = prep(w); invalidate(); }).catch(() => {});
+  fetch(lakes10Url).then(r => r.json()).then(t => { lakeHi = prepLakes(t); invalidate(); }).catch(() => {});
 }
-export function zoomBy(f) { fly([-rot[0], -rot[1]], zoom * f, 250); }
+export function zoomBy(f) { cancelClose(); fly([-rot[0], -rot[1]], zoom * f, 250); }
 export function mount(canvas, glCanvas, stage) {
   cv = canvas; glc = glCanvas; stageEl = stage; ctx = cv.getContext('2d'); path = d3.geoPath(proj, ctx);
   bindPointer();
@@ -1202,6 +1255,8 @@ export function boot() {
   if (!incoming) { const pd = load('gtt-pending', null); if (pd && pd.seed >= 0 && CATS[pd.cat]) incoming = pd; }
   fetch(world110Url).then(r => r.json()).then(w => {
     lo = prep(w); ui.loading = false; emit(); resize();
+    fetch(lakes50Url).then(r => r.json()).then(t => { lakeLo = prepLakes(t); invalidate(); }).catch(() => {});
+    setTimeout(() => fetch(photosUrl).then(r => r.json()).then(p => { photos = p; }).catch(() => {}), 600);
     return fetch(world50Url).then(r => r.json()).then(w2 => { hi = prep(w2); buildAdj(w2); emit(); invalidate(); });
   }).catch(() => { if (!lo) { ui.loadError = true; emit(); } });
   addEventListener('keydown', e => {
@@ -1211,4 +1266,4 @@ export function boot() {
   });
 }
 // test and debugging hooks
-window.__carty = {get S() { return S; }, set, scoreFor: km => scoreFor(km), get st() { return !!st; }, get adj() { return adj; }, info: n => infoByAtlas[n] && {name: infoByAtlas[n].name, ll: infoByAtlas[n].ll}, ui, get gl() { return !!gl; }, get glReady() { return glReady; }, get glHidden() { return glc ? glc.hidden : true; }, get incoming() { return incoming; }, get fine() { return !!fine; }, get detail() { return detShown ? {level: detPlan && detPlan.z, tiles: detShown[4]} : null; }, renderMs(m) { const a = performance.now(); for (let i = 0; i < 5; i++) render(a, m); return (performance.now() - a) / 5; }, setView(lon, lat, z) { rot = [-lon, -lat, 0]; zoom = z; invalidate(); }};
+window.__carty = {get S() { return S; }, set, scoreFor: km => scoreFor(km), get st() { return !!st; }, get adj() { return adj; }, info: n => infoByAtlas[n] && {name: infoByAtlas[n].name, ll: infoByAtlas[n].ll}, ui, get gl() { return !!gl; }, get glReady() { return glReady; }, get glHidden() { return glc ? glc.hidden : true; }, get incoming() { return incoming; }, get fine() { return !!fine; }, get photos() { return photos ? Object.keys(photos).length : 0; }, get zoom() { return zoom; }, get closeAt() { return closeAt; }, get closing() { return !!closeT; }, get lakes() { return {lo: lakeLo ? lakeLo.length : 0, hi: lakeHi ? lakeHi.length : 0, shown: lakesShown}; }, get detail() { return detShown ? {level: detPlan && detPlan.z, tiles: detShown[4]} : null; }, renderMs(m) { const a = performance.now(); for (let i = 0; i < 5; i++) render(a, m); return (performance.now() - a) / 5; }, setView(lon, lat, z) { rot = [-lon, -lat, 0]; zoom = z; invalidate(); }};
